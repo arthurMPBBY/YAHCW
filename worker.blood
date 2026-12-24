@@ -1,0 +1,62 @@
+/// What takes long is done away from the window: monitors, sound and icons.
+namespace yahcw
+
+pub enum Job {
+    /// Look at the sound and at the monitors behind a screen.
+    Look(u64)
+    Loudness(Volume)
+    Brightness(Lamp, i32)
+    Play(str)
+}
+
+pub struct IconJob { path: str, h: u64, key: str }
+
+pub enum News {
+    Sound(Volume, Vec<Output>)
+    Lamps(Vec<Lamp>)
+    /// The last order was carried out, so another one can go.
+    Lit
+    Heard
+    Icon(str, Option<Picture>)
+    Failed(str)
+}
+
+pub struct Lanes {
+    jobs: std.sync.Channel<Job>
+    icons: std.sync.Channel<IconJob>
+    news: std.sync.Channel<News>
+    /// The window that is told when there is something to read.
+    window: u64
+    pt: bool
+}
+
+fn Lanes.tell(k: Lanes, move n: News) needs { Win } {
+    let _ = k.news.try_send(move n)
+    let _ = Win.post(k.window, NEWS_MESSAGE, 0u64, 0i64)
+}
+
+pub fn serve_jobs(k: Lanes) needs { Win, Mem, Ddc, Com } {
+    let _ = Win.com_start(0u64, 0u32)
+    loop {
+        let job = try { k.jobs.recv()? } catch { _ => return }
+        match move job {
+            .Look(screen) => {
+                k.tell(.Sound(read_volume(), read_outputs()))
+                k.tell(.Lamps(read_lamps(screen)))
+            }
+            .Loudness(v) => { set_volume(v); k.tell(.Heard) }
+            .Brightness(lamp, percent) => { if !set_lamp(lamp, percent) { k.tell(.Failed(say(k.pt, "O monitor não respondeu", "The monitor did not answer"))) }; k.tell(.Lit) }
+            .Play(id) => {
+                if !choose_output(id) { k.tell(.Failed(say(k.pt, "O Windows não trocou a saída de som", "Windows did not change the sound output"))) }
+                k.tell(.Sound(read_volume(), read_outputs()))
+            }
+        }
+    }
+}
+
+pub fn serve_icons(k: Lanes) needs { Win, Mem } {
+    loop {
+        let job = try { k.icons.recv()? } catch { _ => return }
+        k.tell(.Icon(job.key.clone(), icon_of(job.path, job.h)))
+    }
+}

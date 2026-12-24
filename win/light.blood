@@ -1,0 +1,58 @@
+/// The brightness of the monitors, asked for through the cable of each one (DDC/CI).
+///
+/// A monitor takes about 50 ms to answer, so this is only used by the worker thread.
+namespace yahcw
+
+pub struct Lamp { screen: u64, part: u32, name: str, low: u32, high: u32, percent: i32 }
+
+/// The handles of what is plugged behind one screen, and their names.
+fn plugged(screen: u64) -> Vec<(u64, str)> needs { Ddc } {
+    let n: [u32; 1] = [0u32]
+    if Ddc.count(screen, mut n) == 0i32 || n[0] == 0u32 || n[0] > 8u32 { return [] }
+    // Each one is a handle and 128 characters, packed.
+    let raw: Vec<u8> = Vec.filled(n[0].to_u64() * 264u64, 0u8)
+    if Ddc.list(screen, n[0], mut raw.view_of_mut()) == 0i32 { return [] }
+    let out: Vec<(u64, str)> = []
+    for i in 0u64..n[0].to_u64() {
+        let at = i * 264u64
+        let h: u64 = 0u64
+        for b in 0u64..8u64 { h = h | (raw[at + b].to_u64() << (b * 8u64).to_u32()) }
+        let units: Vec<u16> = []
+        for c in 0u64..128u64 { units.push(raw[at + 8u64 + c * 2u64].to_u16() | (raw[at + 9u64 + c * 2u64].to_u16() << 8u16)) }
+        out.push((h, narrow(units.view_of())))
+    }
+    out
+}
+
+pub fn read_lamps(screen: u64) -> Vec<Lamp> needs { Win, Ddc } {
+    let out: Vec<Lamp> = []
+    let part: u32 = 0u32
+    for (h, name) in plugged(screen) {
+        let low: [u32; 1] = [0u32]
+        let now: [u32; 1] = [0u32]
+        let high: [u32; 1] = [0u32]
+        // The first question after a while is often left without an answer.
+        for _ in 0u64..3u64 {
+            if Ddc.read(h, mut low, mut now, mut high) != 0i32 && high[0] > low[0] {
+                out.push(Lamp { screen, part, name: name.clone(), low: low[0], high: high[0], percent: ((now[0] - std.num.min(low[0], now[0])) * 100u32 / (high[0] - low[0])).to_i32() })
+                break
+            }
+            Win.pause(40u32)
+        }
+        let _ = Ddc.close(h)
+        part += 1u32
+    }
+    out
+}
+
+pub fn set_lamp(l: Lamp, percent: i32) -> bool needs { Ddc } {
+    let v = l.low + (l.high - l.low) * std.num.clamp(percent, 0i32, 100i32).to_u32() / 100u32
+    let part: u32 = 0u32
+    let done = false
+    for (h, _) in plugged(l.screen) {
+        if part == l.part { done = Ddc.write(h, v) != 0i32 }
+        let _ = Ddc.close(h)
+        part += 1u32
+    }
+    done
+}

@@ -1,0 +1,140 @@
+/// The icon near the clock, its menu, and starting with Windows.
+namespace yahcw
+
+fn put32(mut to: Vec<u8>, at: u64, v: u32) { for i in 0u64..4u64 { to[at + i] = ((v >> (i.to_u32() * 8u32)) & 255u32).to_u8() } }
+fn put64(mut to: Vec<u8>, at: u64, v: u64) { for i in 0u64..8u64 { to[at + i] = ((v >> (i.to_u32() * 8u32)) & 255u64).to_u8() } }
+
+/// The mark of the program: three windows and a lit corner.
+pub fn mark(size: i32, accent: u32) -> Vec<u32> {
+    let c = Canvas.new(size, size)
+    let u = size.to_f32() / 32.0
+    let edge = rect(1.0 * u, 1.0 * u, 30.0 * u, 30.0 * u)
+    c.round(edge, 8.0 * u, 0xFFFFFFFFu32, NONE, 0.0)
+    let solid: Vec<u32> = []
+    for p in c.px { solid.push(p & 255u32) }
+    // The colour goes past the edge: the alpha alone draws it, so there is no dark line around.
+    for i in 0u64..c.px.len() { c.px[i] = 0x17181Eu32 }
+    c.round(rect(6.0 * u, 6.0 * u, 11.0 * u, 9.0 * u), 2.5 * u, accent, NONE, 0.0)
+    c.round(rect(19.0 * u, 6.0 * u, 7.0 * u, 9.0 * u), 2.5 * u, white(0.85), NONE, 0.0)
+    c.round(rect(6.0 * u, 17.0 * u, 7.0 * u, 9.0 * u), 2.5 * u, white(0.85), NONE, 0.0)
+    c.round(rect(15.0 * u, 17.0 * u, 11.0 * u, 9.0 * u), 2.5 * u, white(0.85), NONE, 0.0)
+    for i in 0u64..c.px.len() { c.px[i] = (c.px[i] & 0xFFFFFFu32) | (solid[i] << 24u32) }
+    std.mem.take(mut c.px)
+}
+
+pub fn tray(h: u64, icon: u64, add: bool) -> bool needs { Win } {
+    let data: Vec<u8> = Vec.filled(976u64, 0u8)
+    put32(mut data, 0u64, 976u32)
+    put64(mut data, 8u64, h)
+    put32(mut data, 16u64, 1u32)
+    put32(mut data, 20u64, 7u32)
+    put32(mut data, 24u64, TRAY_MESSAGE)
+    put64(mut data, 32u64, icon)
+    let tip = wide("YAHCW")
+    for i in 0u64..tip.len() { data[40u64 + i * 2u64] = (tip[i] & 255u16).to_u8(); data[41u64 + i * 2u64] = (tip[i] >> 8u16).to_u8() }
+    Win.notify(if add { 0u32 } else { 2u32 }, data.view_of()) != 0i32
+}
+
+/// An icon made of pixels with alpha.
+pub fn icon_from(px: Vec<u32>, size: i32) -> u64 needs { Win, Mem } {
+    let b = board(size, size)
+    let _ = Mem.write32(b.bits, px.view_of(), px.len() * 4u64)
+    let _ = Win.select(b.dc, b.before)
+    // Windows wants an old black and white mask too. With alpha it does not look at it.
+    let blank: Vec<u8> = Vec.filled((size * ((size + 15i32) / 16i32) * 2i32).to_u64(), 0u8)
+    let m = Win.mono(size, size, 1u32, 1u32, blank.view_of())
+    let icon = Win.make_icon([1u64, 0u64, m, b.bitmap])
+    let _ = Win.delete_object(m)
+    let _ = Win.delete_object(b.bitmap)
+    let _ = Win.delete_dc(b.dc)
+    icon
+}
+
+// ---- Starting with Windows ----
+
+const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const RUN_NAME: str = "YAHCW"
+const USER: i64 = -2147483647i64
+
+pub fn program_file() -> str needs { Win } {
+    let path: Vec<u16> = Vec.filled(2048u64, 0u16)
+    let _ = Win.program_path(0u64, mut path.view_of_mut(), 2048u32)
+    narrow(path.view_of())
+}
+
+pub fn starts_with_windows() -> bool needs { Win } {
+    let key: [u64; 1] = [0u64]
+    if Win.open_key(USER, wide(RUN_KEY).view_of(), 0u32, 0x20019u32, mut key) != 0i32 { return false }
+    let data: Vec<u16> = Vec.filled(2048u64, 0u16)
+    let n: [u32; 1] = [4094u32]
+    let kind: [u32; 1] = [0u32]
+    let ok = Win.read_value(key[0], wide(RUN_NAME).view_of(), 0u64, mut kind, mut data.view_of_mut(), mut n)
+    let _ = Win.close_key(key[0])
+    ok == 0i32 && narrow(data.view_of()) == "\"${program_file()}\""
+}
+
+pub fn start_with_windows(on: bool) needs { Win } {
+    let key: [u64; 1] = [0u64]
+    if Win.open_key(USER, wide(RUN_KEY).view_of(), 0u32, 2u32, mut key) != 0i32 { return }
+    let value = wide("\"${program_file()}\"")
+    let _ = if on { Win.write_value(key[0], wide(RUN_NAME).view_of(), 0u32, 1u32, value.view_of(), value.len().to_u32() * 2u32) } else { Win.drop_value(key[0], wide(RUN_NAME).view_of()) }
+    let _ = Win.close_key(key[0])
+}
+
+/// The colour the person chose for Windows, made light enough to be seen on dark.
+pub fn accent_colour() -> u32 needs { Win } {
+    let key: [u64; 1] = [0u64]
+    if Win.open_key(USER, wide("Software\\Microsoft\\Windows\\DWM").view_of(), 0u32, 0x20019u32, mut key) != 0i32 { return 0xFF60A5FAu32 }
+    let data: [u16; 2] = [0u16, 0u16]
+    let n: [u32; 1] = [4u32]
+    let kind: [u32; 1] = [0u32]
+    let ok = Win.read_value(key[0], wide("AccentColor").view_of(), 0u64, mut kind, mut data, mut n)
+    let _ = Win.close_key(key[0])
+    if ok != 0i32 { return 0xFF60A5FAu32 }
+    lit((data[0].to_u32() & 255u32) << 16u32 | (data[0].to_u32() & 0xFF00u32) | (data[1].to_u32() & 255u32))
+}
+
+/// Mix a colour with white until it can be read on a dark background.
+pub fn lit(colour: u32) -> u32 {
+    let r = ((colour >> 16u32) & 255u32).to_f32()
+    let g = ((colour >> 8u32) & 255u32).to_f32()
+    let b = (colour & 255u32).to_f32()
+    let level = r * 0.3 + g * 0.59 + b * 0.11
+    let t = if level >= 150.0 { 0.0 } else { (150.0 - level) / (255.0 - level) }
+    0xFF000000u32 | (mix(r, 255.0, t).to_u32() << 16u32) | (mix(g, 255.0, t).to_u32() << 8u32) | mix(b, 255.0, t).to_u32()
+}
+
+pub enum Choice { None, Open, Pause, Settings, Quit }
+
+pub fn tray_menu(h: u64, paused: bool, pt: bool) -> Choice needs { Win } {
+    let menu = Win.menu()
+    if menu == 0u64 { return .None }
+    let starts = starts_with_windows()
+    let _ = Win.menu_item(menu, 0u32, 1u64, wide(say(pt, "Abrir a visão geral", "Open the overview")).view_of())
+    let _ = Win.menu_item(menu, 0x800u32, 0u64, wide("").view_of())
+    let _ = Win.menu_item(menu, if paused { 8u32 } else { 0u32 }, 2u64, wide(say(pt, "Pausar os cantos", "Pause the corners")).view_of())
+    let _ = Win.menu_item(menu, if starts { 8u32 } else { 0u32 }, 3u64, wide(say(pt, "Iniciar com o Windows", "Start with Windows")).view_of())
+    let _ = Win.menu_item(menu, 0u32, 4u64, wide(say(pt, "Editar configurações", "Edit settings")).view_of())
+    let _ = Win.menu_item(menu, 0x800u32, 0u64, wide("").view_of())
+    let _ = Win.menu_item(menu, 0u32, 5u64, wide(say(pt, "Sair", "Quit")).view_of())
+    let (x, y) = pointer()
+    let _ = Win.set_foreground(h)
+    let choice = Win.pick_menu(menu, 0x122u32, x, y, 0i32, h, 0u64)
+    let _ = Win.post(h, 0u32, 0u64, 0i64)
+    let _ = Win.drop_menu(menu)
+    if choice == 3i32 { start_with_windows(!starts) }
+    if choice == 1i32 { .Open } else if choice == 2i32 { .Pause } else if choice == 4i32 { .Settings } else if choice == 5i32 { .Quit } else { .None }
+}
+
+test "tray: the mark is clear outside, solid inside, and shows the accent" {
+    let m = mark(32i32, 0xFF60A5FAu32)
+    assert m[0] == 0u32 || m[0] >> 24u32 == 0u32
+    assert m[10u64 * 32u64 + 10u64] == 0xFF60A5FAu32
+}
+
+test "tray: a dark accent is made light, a light one stays" {
+    assert lit(0x000000u32) & 255u32 >= 145u32
+    assert lit(0xFFFFFFu32) == 0xFFFFFFFFu32
+}
+
+pub fn speaks_portuguese() -> bool needs { Win } { (Win.language() & 0x3FFu16) == 0x16u16 }

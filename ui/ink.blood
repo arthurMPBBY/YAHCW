@@ -1,0 +1,131 @@
+/// Text and icons. Windows draws them four times larger than needed and they are averaged down,
+/// so letters keep their true shape instead of being pushed to the pixels.
+namespace yahcw
+
+const INK_W: i32 = 4096i32
+const INK_H: i32 = 300i32
+
+@derive(Copy) pub struct Style { size: f32, strong: bool, icons: bool }
+
+pub fn regular(size: f32) -> Style { Style { size, strong: false, icons: false } }
+pub fn strong(size: f32) -> Style { Style { size, strong: true, icons: false } }
+pub fn symbol(size: f32) -> Style { Style { size, strong: false, icons: true } }
+
+pub struct Ink {
+    dc: u64 = 0u64
+    bitmap: u64 = 0u64
+    bits: u64 = 0u64
+    before: u64 = 0u64
+    modern: bool = false
+    fluent: bool = false
+    masks: Map<str, Mask> = Map.new()
+}
+
+/// Whether Windows has a font, or gives another one instead.
+fn has_font(d: u64, name: str) -> bool needs { Win } {
+    let f = Win.font(-20i32, 0i32, 0i32, 0i32, 400i32, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 4u32, 0u32, wide(name).view_of())
+    let old = Win.select(d, f)
+    let got: [u16; 64] = [0u16; 64]
+    let _ = Win.face(d, 64i32, mut got)
+    let _ = Win.select(d, old)
+    let _ = Win.delete_object(f)
+    narrow(got) == name
+}
+
+pub fn Ink.open(mut k: Ink) needs { Win } {
+    if k.dc != 0u64 { return }
+    k.dc = Win.memory_dc(0u64)
+    let bits: [u64; 1] = [0u64]
+    k.bitmap = Win.section(k.dc, image_header(INK_W, INK_H), 0u32, mut bits, 0u64, 0u32)
+    k.bits = bits[0]
+    k.before = Win.select(k.dc, k.bitmap)
+    let _ = Win.text_colour(k.dc, 0xFFFFFFu32)
+    let _ = Win.back_mode(k.dc, 1i32)
+    k.modern = has_font(k.dc, "Segoe UI Variable Text") && has_font(k.dc, "Segoe UI Variable Text Semibold")
+    k.fluent = has_font(k.dc, "Segoe Fluent Icons")
+}
+
+/// Forget every text and give the memory back.
+pub fn Ink.close(mut k: Ink) needs { Win } {
+    if k.dc == 0u64 { return }
+    let _ = Win.select(k.dc, k.before)
+    let _ = Win.delete_object(k.bitmap)
+    let _ = Win.delete_dc(k.dc)
+    k.dc = 0u64
+    k.masks = Map.new()
+}
+
+fn Ink.family(k: Ink, s: Style) -> str {
+    if s.icons { return if k.fluent { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" } }
+    if !k.modern { return "Segoe UI" }
+    if s.strong { "Segoe UI Variable Text Semibold" } else { "Segoe UI Variable Text" }
+}
+
+fn Ink.draw(k: Ink, text: str, s: Style, room: f32) -> Mask needs { Win, Mem } {
+    let empty = Mask { w: 0i32, h: 0i32, px: [] }
+    if k.bits == 0u64 || text.len() == 0u64 { return empty }
+    let times: i32 = if s.size <= 30.0 { 4i32 } else { 2i32 }
+    let f = Win.font(0i32 - std.f32.round(s.size * times.to_f32()).to_i32(), 0i32, 0i32, 0i32, if s.strong && !k.modern { 600i32 } else { 400i32 }, 0u32, 0u32, 0u32, 1u32, 0u32, 0u32, 4u32, 0u32, wide(k.family(s)).view_of())
+    let old = Win.select(k.dc, f)
+    let units = wide(text)
+    let _ = units.pop() ?? 0u16
+    let most = std.num.min((room * times.to_f32()).to_i32(), INK_W - 16i32)
+    let fits: [i32; 1] = [0i32]
+    let size: [i32; 2] = [0i32, 0i32]
+    let _ = Win.text_fit(k.dc, units.view_of(), units.len().to_i32(), most, mut fits, 0u64, mut size)
+    if fits[0] < units.len().to_i32() {
+        let dots: [i32; 2] = [0i32, 0i32]
+        let all: [i32; 1] = [0i32]
+        let _ = Win.text_fit(k.dc, [0x2026u16], 1i32, most, mut all, 0u64, mut dots)
+        let _ = Win.text_fit(k.dc, units.view_of(), units.len().to_i32(), std.num.max(most - dots[0], 0i32), mut fits, 0u64, mut size)
+        units.truncate(fits[0].to_u64())
+        while units.len() > 0u64 && units[units.len() - 1u64] == 32u16 { units.truncate(units.len() - 1u64) }
+        units.push(0x2026u16)
+        let _ = Win.text_fit(k.dc, units.view_of(), units.len().to_i32(), INK_W, mut fits, 0u64, mut size)
+    }
+    let w = (std.num.min(size[0] + 8i32, INK_W) + times - 1i32) / times
+    let h = std.num.min(size[1] + times - 1i32, INK_H) / times
+    let _ = Mem.zero(k.bits, 0i32, (INK_W * h * times).to_u64() * 4u64)
+    let _ = Win.text_out(k.dc, 0i32, 0i32, 0u32, 0u64, units.view_of(), units.len().to_u32(), 0u64)
+    let _ = Win.flush()
+    let _ = Win.select(k.dc, old)
+    let _ = Win.delete_object(f)
+    if w <= 0i32 || h <= 0i32 { return empty }
+    let out: Vec<u8> = Vec.with_capacity((w * h).to_u64())
+    let row: Vec<u32> = Vec.filled((w * times).to_u64(), 0u32)
+    let sums: Vec<u32> = Vec.filled(w.to_u64(), 0u32)
+    let n = (times * times).to_u32()
+    for y in 0i32..h {
+        for i in 0u64..w.to_u64() { sums[i] = 0u32 }
+        for part in 0i32..times {
+            let _ = Mem.read32(mut row.view_of_mut(), k.bits + ((y * times + part) * INK_W).to_u64() * 4u64, (w * times).to_u64() * 4u64)
+            for x in 0u64..(w * times).to_u64() { sums[x / times.to_u64()] += (row[x] >> 8u32) & 255u32 }
+        }
+        for v in sums { out.push((v / n).to_u8()) }
+    }
+    Mask { w, h, px: move out }
+}
+
+/// Make sure a text is ready, and say how large it is.
+pub fn Ink.measure(mut k: Ink, text: str, s: Style, room: f32) -> (i32, i32) needs { Win, Mem } {
+    let key = "${(s.size * 8.0).to_i32()}${s.strong}${s.icons}${room.to_i32()}|$text"
+    if k.masks.get_view(key) is .Some(m) { return (m.w, m.h) }
+    let m = k.draw(text, s, room)
+    let size = (m.w, m.h)
+    k.masks.insert(move key, move m)
+    size
+}
+
+/// Write one line, ending in "…" if it does not fit in `room`. `y` is the middle of the line.
+pub fn Ink.write(mut k: Ink, mut c: Canvas, text: str, s: Style, x: f32, y: f32, room: f32, colour: u32) -> f32 needs { Win, Mem } {
+    let (w, h) = k.measure(text, s, room)
+    let key = "${(s.size * 8.0).to_i32()}${s.strong}${s.icons}${room.to_i32()}|$text"
+    if k.masks.get_view(key) is .Some(m) { c.stamp(m, std.f32.round(x).to_i32(), std.f32.round(y - h.to_f32() * 0.5).to_i32(), colour) }
+    w.to_f32()
+}
+
+/// The same, centred on `x`.
+pub fn Ink.centre(mut k: Ink, mut c: Canvas, text: str, s: Style, x: f32, y: f32, room: f32, colour: u32) needs { Win, Mem } {
+    let (w, _) = k.measure(text, s, room)
+    let _ = k.write(mut c, text, s, x - w.to_f32() * 0.5, y, room, colour)
+}

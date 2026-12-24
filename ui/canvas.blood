@@ -1,0 +1,219 @@
+/// Paints on plain memory: 32 bits per pixel, 0xAARRGGBB, the top row first.
+namespace yahcw
+
+pub struct Canvas {
+    w: i32 = 0i32
+    h: i32 = 0i32
+    px: Vec<u32> = []
+    /// Nothing is painted out of here.
+    clip: Box4 = NOWHERE
+}
+
+/// A picture whose colours are already multiplied by their alpha.
+pub struct Picture { w: i32, h: i32, px: Vec<u32> }
+
+/// How strongly each pixel of a text is painted.
+pub struct Mask { w: i32, h: i32, px: Vec<u8> }
+
+pub fn Canvas.new(w: i32, h: i32) -> Canvas { Canvas { w, h, px: Vec.filled((w * h).to_u64(), 0u32), clip: Box4 { l: 0i32, t: 0i32, r: w, b: h } } }
+
+pub fn Canvas.all(c: Canvas) -> Box4 { Box4 { l: 0i32, t: 0i32, r: c.w, b: c.h } }
+
+fn common(a: Box4, b: Box4) -> Box4 { Box4 { l: std.num.max(a.l, b.l), t: std.num.max(a.t, b.t), r: std.num.min(a.r, b.r), b: std.num.min(a.b, b.b) } }
+
+pub fn white(alpha: f32) -> u32 { ((alpha * 255.0 + 0.5).to_u32() << 24u32) | 0xFFFFFFu32 }
+pub fn black(alpha: f32) -> u32 { (alpha * 255.0 + 0.5).to_u32() << 24u32 }
+pub fn faded(colour: u32, alpha: f32) -> u32 { (colour & 0xFFFFFFu32) | (((colour >> 24u32).to_f32() * alpha + 0.5).to_u32() << 24u32) }
+
+/// `a` is from 0 to 256.
+@inline @overflow(wrap)
+fn blend(under: u32, over: u32, a: u32) -> u32 {
+    let rb = under & 0xFF00FFu32
+    let g = under & 0xFF00u32
+    (((rb * (256u32 - a) + (over & 0xFF00FFu32) * a) >> 8u32) & 0xFF00FFu32) | (((g * (256u32 - a) + (over & 0xFF00u32) * a) >> 8u32) & 0xFF00u32)
+}
+
+@inline fn weight(alpha: u32) -> u32 { alpha + (alpha >> 7u32) }
+
+/// Copy a part from another canvas of the same size.
+pub fn Canvas.restore(mut c: Canvas, from: Canvas, part: Box4) {
+    let z = common(common(part, c.clip), from.all())
+    if z.is_empty() || from.w != c.w { return }
+    let n = z.w().to_u64()
+    for y in z.t..z.b {
+        let at = (y * c.w + z.l).to_u64()
+        let _ = std.slice.copy_from(mut c.px.slice_mut(at, at + n), from.px.view_of()[at..at + n])
+    }
+}
+
+/// Distance from a point to a box with round corners. Negative inside.
+@inline fn box_distance(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, radius: f32) -> f32 {
+    let qx = std.f32.abs(px - cx) - hw + radius
+    let qy = std.f32.abs(py - cy) - hh + radius
+    let ox = std.f32.max(qx, 0.0)
+    let oy = std.f32.max(qy, 0.0)
+    std.f32.sqrt(ox * ox + oy * oy) + std.f32.min(std.f32.max(qx, qy), 0.0) - radius
+}
+
+/// A box with round corners. `line` is the thickness of its border, inside of it.
+pub fn Canvas.round(mut c: Canvas, r: Rect, radius: f32, inside: u32, border: u32, line: f32) {
+    let hw = r.w * 0.5
+    let hh = r.h * 0.5
+    let cx = r.x + hw
+    let cy = r.y + hh
+    let rad = std.f32.min(radius, std.f32.min(hw, hh))
+    let ia = (inside >> 24u32).to_f32()
+    let ba = (border >> 24u32).to_f32()
+    let z = common(Box4 { l: std.f32.floor(r.x).to_i32(), t: std.f32.floor(r.y).to_i32(), r: std.f32.ceil(r.right()).to_i32(), b: std.f32.ceil(r.bottom()).to_i32() }, c.clip)
+    if z.is_empty() { return }
+    let corner = std.f32.max(rad, line) + 1.0
+    // Between these columns every pixel of a row is the same.
+    let flat_l = std.num.max(std.f32.ceil(r.x + corner).to_i32(), z.l)
+    let flat_r = std.num.min(std.f32.floor(r.right() - corner).to_i32(), z.r)
+    for y in z.t..z.b {
+        let row = y * c.w
+        let py = y.to_f32() + 0.5
+        let x = z.l
+        while x < z.r {
+            let d = box_distance(x.to_f32() + 0.5, py, cx, cy, hw, hh, rad)
+            let outer = std.f32.clamp(0.5 - d, 0.0, 1.0)
+            let inner = if line > 0.0 { std.f32.clamp(0.5 - d - line, 0.0, 1.0) } else { outer }
+            let fill = weight((inner * ia + 0.5).to_u32())
+            let edge = weight(((outer - inner) * ba + 0.5).to_u32())
+            let end = if x == flat_l && flat_r > flat_l { flat_r } else { x + 1i32 }
+            if fill > 0u32 { for i in (row + x).to_u64()..(row + end).to_u64() { c.px[i] = blend(c.px[i], inside, fill) } }
+            if edge > 0u32 { for i in (row + x).to_u64()..(row + end).to_u64() { c.px[i] = blend(c.px[i], border, edge) } }
+            x = end
+        }
+    }
+}
+
+/// How much of a blurred edge is seen at each pixel from `from` to `to`.
+fn soft_edge(from: i32, to: i32, a: f32, b: f32, blur: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(std.num.max(to - from, 0i32).to_u64())
+    for i in from..to {
+        let p = i.to_f32() + 0.5
+        out.push(smooth((p - a) / (2.0 * blur) + 0.5) * smooth((b - p) / (2.0 * blur) + 0.5))
+    }
+    out
+}
+
+/// The shadow of a box. `hidden` is not painted: something will cover it.
+pub fn Canvas.shadow(mut c: Canvas, r: Rect, down: f32, blur: f32, alpha: f32, hidden: Box4) {
+    let s = rect(r.x, r.y + down, r.w, r.h)
+    let z = common(s.grown(blur).pixels(), c.clip)
+    if z.is_empty() { return }
+    let across = soft_edge(z.l, z.r, s.x, s.right(), blur)
+    let along = soft_edge(z.t, z.b, s.y, s.bottom(), blur)
+    for y in z.t..z.b {
+        let v = along[(y - z.t).to_u64()] * alpha * 256.0
+        let row = y * c.w
+        let covered = y >= hidden.t && y < hidden.b
+        for x in z.l..z.r {
+            if covered && x >= hidden.l && x < hidden.r { continue }
+            let i = (row + x).to_u64()
+            c.px[i] = blend(c.px[i], 0u32, (across[(x - z.l).to_u64()] * v).to_u32())
+        }
+    }
+}
+
+pub fn Canvas.stamp(mut c: Canvas, m: Mask, x: i32, y: i32, colour: u32) {
+    let z = common(Box4 { l: x, t: y, r: x + m.w, b: y + m.h }, c.clip)
+    if z.is_empty() { return }
+    let strength = weight(colour >> 24u32)
+    for py in z.t..z.b {
+        let from = ((py - y) * m.w - x)
+        let to = py * c.w
+        for px in z.l..z.r {
+            let a = m.px[(from + px).to_u64()].to_u32()
+            if a > 0u32 { let i = (to + px).to_u64(); c.px[i] = blend(c.px[i], colour, weight(a) * strength >> 8u32) }
+        }
+    }
+}
+
+/// A picture in a box, each pixel the average of the ones it covers.
+pub fn Canvas.picture(mut c: Canvas, p: Picture, to: Box4, alpha: f32) {
+    let z = common(to, c.clip)
+    if z.is_empty() || p.w == 0i32 { return }
+    let strength = (alpha * 256.0).to_u32()
+    for y in z.t..z.b {
+        let sy0 = (y - to.t) * p.h / to.h()
+        let sy1 = std.num.max((y - to.t + 1i32) * p.h / to.h(), sy0 + 1i32)
+        for x in z.l..z.r {
+            let sx0 = (x - to.l) * p.w / to.w()
+            let sx1 = std.num.max((x - to.l + 1i32) * p.w / to.w(), sx0 + 1i32)
+            let sum: [u32; 4] = [0u32; 4]
+            for sy in sy0..sy1 { for sx in sx0..sx1 {
+                let v = p.px[(sy * p.w + sx).to_u64()]
+                sum[0] += v & 255u32
+                sum[1] += (v >> 8u32) & 255u32
+                sum[2] += (v >> 16u32) & 255u32
+                sum[3] += v >> 24u32
+            } }
+            let n = ((sy1 - sy0) * (sx1 - sx0)).to_u32()
+            let a = weight(sum[3] / n) * strength >> 8u32
+            if a == 0u32 { continue }
+            let i = (y * c.w + x).to_u64()
+            let under = c.px[i]
+            let keep = 256u32 - a
+            let b = ((under & 255u32) * keep + sum[0] / n * strength) >> 8u32
+            let g = (((under >> 8u32) & 255u32) * keep + sum[1] / n * strength) >> 8u32
+            let r = (((under >> 16u32) & 255u32) * keep + sum[2] / n * strength) >> 8u32
+            c.px[i] = std.num.min(b, 255u32) | (std.num.min(g, 255u32) << 8u32) | (std.num.min(r, 255u32) << 16u32)
+        }
+    }
+}
+
+/// `t` of 256 parts of `b` over `a`, a whole stretch at once.
+@overflow(wrap)
+fn mixed(mut to: [u32], a: [u32], b: [u32], t: u32) {
+    let n = to.len()
+    if a.len() < n || b.len() < n { return }
+    for i in 0u64..n { to[i] = blend(a[i], b[i], t) }
+}
+
+/// Copy the pixels to the window. Under each band of rows, `fade` says how much of `over` is seen
+/// on `under`: the things of the overview come and go without painting them again.
+pub fn present(h: u64, under: Canvas, over: Canvas, part: Box4, fade: f32) needs { Win } {
+    let z = common(part, over.all())
+    if z.is_empty() { return }
+    let d = Win.screen_dc(h)
+    let t = (std.f32.clamp(fade, 0.0, 1.0) * 256.0).to_u32()
+    let w = over.w.to_u64()
+    if t >= 256u32 || t == 0u32 {
+        let from = if t == 0u32 { under.px.view_of() } else { over.px.view_of() }
+        let rows = from[z.t.to_u64() * w..z.b.to_u64() * w]
+        let _ = Win.put_pixels(d, z.l, z.t, z.w().to_u32(), z.h().to_u32(), z.l, 0i32, 0u32, z.h().to_u32(), rows, image_header(over.w, z.h()), 0u32)
+    } else {
+        // In bands small enough to stay in the cache of the processor.
+        let band: Vec<u32> = Vec.filled(w * 32u64, 0u32)
+        let y = z.t
+        while y < z.b {
+            let n = std.num.min(32i32, z.b - y)
+            let a = y.to_u64() * w
+            let e = a + n.to_u64() * w
+            mixed(mut band.slice_mut(0u64, e - a), under.px.view_of()[a..e], over.px.view_of()[a..e], t)
+            let _ = Win.put_pixels(d, z.l, y, z.w().to_u32(), n.to_u32(), z.l, 0i32, 0u32, n.to_u32(), band.view_of(), image_header(over.w, n), 0u32)
+            y += n
+        }
+    }
+    let _ = Win.release_dc(h, d)
+}
+
+test "canvas: painting stays inside the clip and blends as expected" {
+    let c = Canvas.new(20i32, 20i32)
+    c.clip = Box4 { l: 5i32, t: 5i32, r: 15i32, b: 15i32 }
+    c.round(rect(0.0, 0.0, 20.0, 20.0), 0.0, 0xFFFFFFFFu32, 0u32, 0.0)
+    assert c.px[0] == 0u32 && c.px[4u64 * 20u64 + 10u64] == 0u32
+    assert c.px[10u64 * 20u64 + 10u64] == 0xFFFFFFu32
+    assert blend(0u32, 0xFFFFFFu32, 0u32) == 0u32 && blend(0x123456u32, 0xFFFFFFu32, 256u32) == 0xFFFFFFu32
+}
+
+test "canvas: round corners are empty and a picture keeps its colour" {
+    let c = Canvas.new(40i32, 40i32)
+    c.round(rect(0.0, 0.0, 40.0, 40.0), 20.0, 0xFF00FF00u32, 0u32, 0.0)
+    assert c.px[0] == 0u32 && c.px[20u64 * 40u64 + 20u64] == 0xFF00u32
+    let p = Picture { w: 4i32, h: 4i32, px: Vec.filled(16u64, 0xFF336699u32) }
+    c.picture(p, Box4 { l: 0i32, t: 0i32, r: 3i32, b: 9i32 }, 1.0)
+    assert c.px[0] == 0x336699u32
+}

@@ -1,0 +1,175 @@
+/// Places windows in rows, keeping their shape and as much of their size as fits.
+namespace yahcw
+
+@derive(Copy) pub struct Room { area: Rect, gap: f32, caption: f32 }
+
+/// How many windows go in each of `rows`, so that the rows are about as wide.
+fn split(sizes: [(f32, f32)], rows: u64) -> Vec<u64> {
+    let total: f32 = 0.0
+    for s in sizes { total += s.0 }
+    let out: Vec<u64> = []
+    let at: u64 = 0u64
+    let done: f32 = 0.0
+    for r in 0u64..rows {
+        let left = rows - r
+        let n: u64 = 0u64
+        let goal = done + (total - done) / left.to_f32()
+        // Every row that is left needs at least one.
+        while at + n < sizes.len() - (left - 1u64) {
+            let w = sizes[at + n].0
+            if n > 0u64 && left > 1u64 && done + w * 0.5 > goal { break }
+            done += w
+            n += 1u64
+        }
+        out.push(n)
+        at += n
+    }
+    out
+}
+
+/// The scale at which those rows fit.
+fn fits(sizes: [(f32, f32)], counts: Vec<u64>, m: Room) -> f32 {
+    let scale: f32 = 1.0
+    let tall: f32 = 0.0
+    let at: u64 = 0u64
+    for n in counts {
+        let wide: f32 = 0.0
+        let high: f32 = 0.0
+        for i in at..at + n { wide += sizes[i].0; high = std.f32.max(high, sizes[i].1) }
+        at += n
+        tall += high
+        scale = std.f32.min(scale, (m.area.w - m.gap * (n - 1u64).to_f32()) / wide)
+    }
+    let rows = counts.len().to_f32()
+    std.f32.min(scale, (m.area.h - m.gap * (rows - 1.0) - m.caption * rows) / tall)
+}
+
+/// Very small windows are shown larger than they are, or nobody could tell what they are.
+fn seen_size(w: f32, h: f32, m: Room) -> (f32, f32) {
+    let sw = std.f32.max(w, 1.0)
+    let sh = std.f32.max(h, 1.0)
+    let up = std.f32.max(1.0, std.f32.min(m.area.h * 0.5 / sh, m.area.w * 0.4 / sw))
+    let grown = 1.0 + (up - 1.0) * 0.6
+    // A strip is given some body.
+    (std.f32.max(sw * grown, m.area.w * 0.08), std.f32.max(sh * grown, m.area.h * 0.1))
+}
+
+/// Where each window goes. The rows are centred and nothing is larger than 92% of itself.
+pub fn arrange(windows: [(f32, f32)], m: Room) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    if windows.len() == 0u64 || m.area.w <= 0.0 || m.area.h <= 0.0 { return out }
+    let sizes: Vec<(f32, f32)> = []
+    for s in windows { sizes.push(seen_size(s.0, s.1, m)) }
+    let best: Vec<u64> = []
+    let scale: f32 = -1.0
+    for rows in 1u64..=std.num.min(sizes.len(), 8u64) {
+        let counts = split(sizes, rows)
+        let s = fits(sizes, counts, m)
+        if s > scale * 1.02 || best.len() == 0u64 { scale = s; best = counts }
+    }
+    scale = std.f32.clamp(scale, 0.01, 0.92)
+    let tall: f32 = 0.0
+    let highs: Vec<f32> = []
+    let at: u64 = 0u64
+    for n in best {
+        let high: f32 = 0.0
+        for i in at..at + n { high = std.f32.max(high, sizes[i].1 * scale) }
+        at += n
+        highs.push(high)
+        tall += high + m.caption
+    }
+    tall += m.gap * (best.len() - 1u64).to_f32()
+    let y = m.area.y + (m.area.h - tall) * 0.5
+    at = 0u64
+    for r in 0u64..best.len() {
+        let wide = m.gap * (best[r] - 1u64).to_f32()
+        for i in at..at + best[r] { wide += sizes[i].0 * scale }
+        let x = m.area.x + (m.area.w - wide) * 0.5
+        for i in at..at + best[r] {
+            let w = sizes[i].0 * scale
+            let h = sizes[i].1 * scale
+            // They stand on the same line, so the captions do too.
+            out.push(rect(x, y + highs[r] - h, w, h))
+            x += w + m.gap
+        }
+        at += best[r]
+        y += highs[r] + m.caption + m.gap
+    }
+    out
+}
+
+/// The window that is next to `from` in a direction, or `from` when there is none.
+pub fn neighbour(places: [Rect], from: u64, dx: i32, dy: i32) -> u64 {
+    if from >= places.len() { return 0u64 }
+    let a = places[from]
+    let ax = a.x + a.w * 0.5
+    let ay = a.y + a.h * 0.5
+    let best = from
+    let least: f32 = 1000000000.0
+    for i in 0u64..places.len() {
+        if i == from { continue }
+        let ox = places[i].x + places[i].w * 0.5 - ax
+        let oy = places[i].y + places[i].h * 0.5 - ay
+        let ahead = ox * dx.to_f32() + oy * dy.to_f32()
+        let aside = std.f32.abs(if dx != 0i32 { oy } else { ox })
+        // Rows have windows of different heights, so a small step aside is not another row.
+        if ahead <= (if dx != 0i32 { 1.0 } else { a.h * 0.3 }) { continue }
+        let cost = ahead + aside * (if dx != 0i32 { 4.0 } else { 1.5 })
+        if cost < least { least = cost; best = i }
+    }
+    best
+}
+
+/// Lower case and without accents, so "sessao" finds "Sessão".
+pub fn plain(text: str) -> str {
+    let out = std.text.Builder.new()
+    for c in text.lower().chars() {
+        let n: u32 = c
+        let k = if n >= 0xE0u32 && n <= 0xE5u32 { 97u32 } else if n == 0xE7u32 { 99u32 } else if n >= 0xE8u32 && n <= 0xEBu32 { 101u32 } else if n >= 0xECu32 && n <= 0xEFu32 { 105u32 } else if n == 0xF1u32 { 110u32 } else if n >= 0xF2u32 && n <= 0xF6u32 { 111u32 } else if n >= 0xF9u32 && n <= 0xFCu32 { 117u32 } else { n }
+        let _ = out.push_scalar(k)
+    }
+    std.text.Builder.finish(move out)
+}
+
+/// Every word of the search has to be somewhere, in any order. `about` is already `plain`.
+pub fn matches(about: str, search: str) -> bool {
+    for word in plain(search).split(" ") { if word.len() > 0u64 && !about.contains(word) { return false } }
+    true
+}
+
+test "arrange: everything is inside, in order, and nothing overlaps" {
+    let m = Room { area: rect(60.0, 110.0, 1800.0, 820.0), gap: 34.0, caption: 40.0 }
+    for n in 1u64..=30u64 {
+        let sizes: Vec<(f32, f32)> = []
+        for i in 0u64..n { sizes.push(if i % 5u64 == 0u64 { (1920.0, 1080.0) } else if i % 5u64 == 1u64 { (900.0, 1000.0) } else if i % 5u64 == 2u64 { (300.0, 120.0) } else { (1280.0, 720.0) }) }
+        let p = arrange(sizes, m)
+        assert p.len() == n
+        let good = true
+        for i in 0u64..n {
+            if p[i].x < m.area.x - 0.5 || p[i].right() > m.area.right() + 0.5 || p[i].y < m.area.y - 0.5 || p[i].bottom() + m.caption > m.area.bottom() + 0.5 { good = false }
+            for j in 0u64..i { if p[i].x < p[j].right() && p[j].x < p[i].right() && p[i].y < p[j].bottom() && p[j].y < p[i].bottom() { good = false } }
+        }
+        assert good
+    }
+}
+
+test "arrange: one full window is almost full size, and shapes are kept" {
+    let m = Room { area: rect(0.0, 0.0, 1800.0, 900.0), gap: 30.0, caption: 40.0 }
+    let p = arrange([(1920.0, 1080.0)], m)
+    assert p[0].h > 800.0
+    assert std.f32.abs(p[0].w / p[0].h - 1920.0 / 1080.0) < 0.01
+    assert arrange([], m).len() == 0u64
+}
+
+test "arrange: the arrows go to the window that is there" {
+    let p = [rect(0.0, 0.0, 100.0, 100.0), rect(120.0, 20.0, 100.0, 60.0), rect(0.0, 140.0, 100.0, 100.0), rect(120.0, 140.0, 100.0, 100.0)]
+    assert neighbour(p, 0u64, 1i32, 0i32) == 1u64 && neighbour(p, 1u64, 0i32, 1i32) == 3u64
+    assert neighbour(p, 3u64, -1i32, 0i32) == 2u64 && neighbour(p, 2u64, 0i32, -1i32) == 0u64
+    assert neighbour(p, 0u64, -1i32, 0i32) == 0u64
+}
+
+test "search: accents, case and the order of the words do not matter" {
+    let about = plain("Sessão de Música — Spotify")
+    assert matches(about, "musica sess") && matches(about, "SPOTIFY") && matches(about, "  ")
+    assert !matches(about, "musica chrome")
+}

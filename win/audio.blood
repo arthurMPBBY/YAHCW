@@ -1,0 +1,168 @@
+/// Where the sound comes out and how loud.
+///
+/// Changing the output uses `IPolicyConfig`, which Microsoft does not document. Every program that
+/// does this uses it, and it has been the same since Windows 7.
+namespace yahcw
+
+pub struct Output { id: str, name: str, on: bool }
+
+/// The shortest names that still tell the devices apart.
+fn shorten(mut all: Vec<Output>) {
+    let heads: Vec<str> = []
+    for o in all { heads.push(head_name(o.name).clone()) }
+    for i in 0u64..all.len() {
+        let same: u64 = 0u64
+        for h in heads { if h == heads[i] { same += 1u64 } }
+        if same == 1u64 { all[i].name = heads[i].clone() }
+    }
+}
+
+/// "4 - 25G64 · AMD Audio" is the monitor 25G64: Windows puts a number before its name.
+fn head_name(name: str) -> str {
+    let parts = name.split(" · ")
+    let head = parts[0u64].clone()
+    let bits = head.split(" - ")
+    if bits.len() == 2u64 && bits[0u64].len() <= 2u64 { bits[1u64].clone() } else { head }
+}
+
+@derive(Copy) pub struct Volume { level: f32, muted: bool, known: bool }
+
+pub const NO_VOLUME: Volume = Volume { level: 0.0, muted: false, known: false }
+
+fn enumerator() -> u64 needs { Win } {
+    let out: [u64; 1] = [0u64]
+    if Win.com_make(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), 0u64, 23u32, guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), mut out) < 0i32 { 0u64 } else { out[0] }
+}
+
+fn device_id(d: u64) -> str needs { Win, Mem, Com } {
+    let out: [u64; 1] = [0u64]
+    if Com.get(slot(d, 5u64), d, mut out) < 0i32 { return "" }
+    let t = text_at(out[0])
+    Win.com_free(out[0])
+    t
+}
+
+fn device_name(d: u64) -> str needs { Win, Mem, Com } {
+    let store: [u64; 1] = [0u64]
+    if Com.item(slot(d, 4u64), d, 0u32, mut store) < 0i32 { return "" }
+    // PKEY_Device_FriendlyName
+    let g = guid("A45C254E-DF1C-4EFD-8020-67D146A850E0")
+    let key: [u32; 5] = [g[0].to_u32(), (g[0] >> 32u32).to_u32(), g[1].to_u32(), (g[1] >> 32u32).to_u32(), 14u32]
+    let v: [u64; 3] = [0u64; 3]
+    let name = ""
+    if Com.property(slot(store[0], 5u64), store[0], key, mut v) >= 0i32 && (v[0] & 0xFFFFu64) == 31u64 { name = text_at(v[1]); Win.com_free(v[1]) }
+    release(store[0])
+    name
+}
+
+fn default_device(e: u64, role: u32) -> u64 needs { Mem, Com } {
+    let out: [u64; 1] = [0u64]
+    if Com.list(slot(e, 4u64), e, 0u32, role, mut out) < 0i32 { 0u64 } else { out[0] }
+}
+
+fn default_id(e: u64, role: u32) -> str needs { Win, Mem, Com } {
+    let d = default_device(e, role)
+    if d == 0u64 { return "" }
+    let id = device_id(d)
+    release(d)
+    id
+}
+
+/// "Alto-falantes (Realtek Audio)" says more in its brackets than outside when there are several.
+pub fn short_name(name: str) -> str {
+    let at = name.find(" (") ?? return name.clone()
+    let head = name[0u64..at].clone()
+    let tail = name[at + 2u64..].clone().replace("(R)", "").replace("(TM)", "").replace(")", "")
+    // "2- USB Audio" is how Windows counts equal devices.
+    let i = tail.find("- ") ?? 99u64
+    let clean = if i <= 2u64 { tail[i + 2u64..].clone() } else { tail.clone() }
+    if clean.len() == 0u64 { head } else { "$head · $clean" }
+}
+
+pub fn read_outputs() -> Vec<Output> needs { Win, Mem, Com } {
+    let out: Vec<Output> = []
+    let e = enumerator()
+    if e == 0u64 { return out }
+    let now = default_id(e, 1u32)
+    let all: [u64; 1] = [0u64]
+    if Com.list(slot(e, 3u64), e, 0u32, 1u32, mut all) >= 0i32 {
+        let n: [u32; 1] = [0u32]
+        let _ = Com.get32(slot(all[0], 3u64), all[0], mut n)
+        for i in 0u32..n[0] {
+            let d: [u64; 1] = [0u64]
+            if Com.item(slot(all[0], 4u64), all[0], i, mut d) < 0i32 { continue }
+            let id = device_id(d[0])
+            let full = device_name(d[0])
+            let name = short_name(full).clone()
+            out.push(Output { on: id == now, name, id })
+            release(d[0])
+        }
+        release(all[0])
+    }
+    release(e)
+    shorten(mut out)
+    out
+}
+
+/// Play through another device. If Windows only does half of it, it is put back as it was.
+pub fn choose_output(id: str) -> bool needs { Win, Mem, Com } {
+    let e = enumerator()
+    if e == 0u64 { return false }
+    let before = [default_id(e, 0u32), default_id(e, 1u32)]
+    let p: [u64; 1] = [0u64]
+    let done = false
+    if Win.com_make(guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9"), 0u64, 23u32, guid("F8679F50-850A-41CF-9C72-430F290290C8"), mut p) >= 0i32 {
+        let to = wide(id)
+        for role in [0u32, 1u32] { let _ = Com.choose(slot(p[0], 13u64), p[0], to.view_of(), role) }
+        done = default_id(e, 0u32) == id && default_id(e, 1u32) == id
+        if !done { for role in [0u32, 1u32] { if before[role.to_u64()].len() > 0u64 { let _ = Com.choose(slot(p[0], 13u64), p[0], wide(before[role.to_u64()]).view_of(), role) } } }
+        release(p[0])
+    }
+    release(e)
+    done
+}
+
+/// The volume control of the device in use. It has to be released.
+fn volume_control() -> u64 needs { Win, Mem, Com } {
+    let e = enumerator()
+    if e == 0u64 { return 0u64 }
+    let d = default_device(e, 1u32)
+    release(e)
+    if d == 0u64 { return 0u64 }
+    let v: [u64; 1] = [0u64]
+    let ok = Com.wake(slot(d, 3u64), d, guid("5CDF2C82-841E-4546-9722-0CF74078229A"), 23u32, 0u64, mut v)
+    release(d)
+    if ok < 0i32 { 0u64 } else { v[0] }
+}
+
+pub fn read_volume() -> Volume needs { Win, Mem, Com } {
+    let c = volume_control()
+    if c == 0u64 { return NO_VOLUME }
+    let level: [f32; 1] = [0.0]
+    let mute: [u32; 1] = [0u32]
+    let ok = Com.get_f32(slot(c, 9u64), c, mut level) >= 0i32
+    let _ = Com.get32(slot(c, 15u64), c, mut mute)
+    release(c)
+    Volume { level: level[0], muted: mute[0] != 0u32, known: ok }
+}
+
+pub fn set_volume(v: Volume) needs { Win, Mem, Com } {
+    let c = volume_control()
+    if c == 0u64 { return }
+    let _ = Com.set_f32(slot(c, 7u64), c, std.f32.clamp(v.level, 0.0, 1.0), 0u64)
+    let _ = Com.set32(slot(c, 14u64), c, if v.muted { 1u32 } else { 0u32 }, 0u64)
+    release(c)
+}
+
+test "audio: the name of a device is short and says which one it is" {
+    assert short_name("Alto-falantes (Realtek(R) Audio)") == "Alto-falantes · Realtek Audio"
+    assert short_name("Fones (2- USB Audio)") == "Fones · USB Audio"
+    assert short_name("Monitor") == "Monitor"
+}
+
+test "audio: names are cut only when they stay different" {
+    let all: Vec<Output> = []
+    for n in ["Alto-falantes · Realtek Audio", "4 - 25G64 · AMD Audio", "Fones · A", "Fones · B"] { all.push(Output { id: "", name: "$n", on: false }) }
+    shorten(mut all)
+    assert all[0].name == "Alto-falantes" && all[1].name == "25G64" && all[2].name == "Fones · A" && all[3].name == "Fones · B"
+}

@@ -1,0 +1,279 @@
+/// The functions of Windows that the program calls. Handles and addresses are `u64`.
+namespace yahcw
+
+pub shareable extern service Win {
+    // Windows and messages.
+    @c_symbol("yahcw_window") fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+    @c_symbol("yahcw_each") fn each_proc() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    fn register(@ptr class: [u64]) -> u16 = "RegisterClassW";
+    fn create(ex: u32, @ptr class: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, inst: u64, data: u64) -> u64 = "CreateWindowExW";
+    fn default(h: u64, m: u32, w: u64, l: i64) -> i64 = "DefWindowProcW";
+    fn destroy(h: u64) -> i32 = "DestroyWindow";
+    fn show(h: u64, how: i32) -> i32 = "ShowWindow";
+    fn show_async(h: u64, how: i32) -> i32 = "ShowWindowAsync";
+    fn place(h: u64, after: i64, x: i32, y: i32, w: i32, t: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn validate(h: u64, r: u64) -> i32 = "ValidateRect";
+    fn next_message(@ptr mut m: [u64], h: u64, a: u32, b: u32, take: u32) -> i32 = "PeekMessageW";
+    fn translate(@ptr m: [u64]) -> i32 = "TranslateMessage";
+    fn dispatch(@ptr m: [u64]) -> i64 = "DispatchMessageW";
+    fn post(h: u64, m: u32, w: u64, l: i64) -> i32 = "PostMessageW";
+    fn ask(h: u64, m: u32, w: u64, l: i64, flags: u32, ms: u32, @ptr mut out: [u64]) -> i64 = "SendMessageTimeoutW";
+    fn wait_input(n: u32, @ptr h: [u64], ms: u32, mask: u32, flags: u32) -> u32 = "MsgWaitForMultipleObjectsEx";
+    fn message_id(@ptr name: [u16]) -> u32 = "RegisterWindowMessageW";
+    fn foreground() -> u64 = "GetForegroundWindow";
+    fn set_foreground(h: u64) -> i32 = "SetForegroundWindow";
+    fn allow_foreground(process: u32) -> i32 = "AllowSetForegroundWindow";
+    fn attach_input(from: u32, to: u32, on: i32) -> i32 = "AttachThreadInput";
+    fn focus(h: u64) -> u64 = "SetFocus";
+    fn is_hung(h: u64) -> i32 = "IsHungAppWindow";
+    fn key_state(vk: i32) -> i16 = "GetKeyState";
+    fn async_key(vk: i32) -> i16 = "GetAsyncKeyState";
+    fn capture(h: u64) -> u64 = "SetCapture";
+    fn release_capture() -> i32 = "ReleaseCapture";
+    fn cursor(inst: u64, id: u64) -> u64 = "LoadCursorW";
+    fn set_cursor(c: u64) -> u64 = "SetCursor";
+    fn cursor_place(@ptr mut p: [i32]) -> i32 = "GetCursorPos";
+    fn cursor_cage(@ptr mut r: [i32]) -> i32 = "GetClipCursor";
+    fn metric(what: i32) -> i32 = "GetSystemMetrics";
+    fn dpi_aware(kind: i64) -> i32 = "SetProcessDpiAwarenessContext";
+    fn dpi(h: u64) -> u32 = "GetDpiForWindow";
+    fn hotkey(h: u64, id: i32, mods: u32, vk: u32) -> i32 = "RegisterHotKey";
+    fn drop_hotkey(h: u64, id: i32) -> i32 = "UnregisterHotKey";
+    fn beep(kind: u32) -> i32 = "MessageBeep";
+
+    // Looking at the windows of other programs.
+    fn each_window(each: u64, found: u64) -> i32 = "EnumWindows";
+    fn is_window(h: u64) -> i32 = "IsWindow";
+    fn is_visible(h: u64) -> i32 = "IsWindowVisible";
+    fn is_minimised(h: u64) -> i32 = "IsIconic";
+    fn long(h: u64, which: i32) -> i64 = "GetWindowLongPtrW";
+    fn class_long(h: u64, which: i32) -> u64 = "GetClassLongPtrW";
+    fn relative(h: u64, which: u32) -> u64 = "GetWindow";
+    fn find(@ptr class: [u16], title: u64) -> u64 = "FindWindowW";
+    fn title(h: u64, @ptr mut text: [u16], n: i32) -> i32 = "GetWindowTextW";
+    fn class(h: u64, @ptr mut name: [u16], n: i32) -> i32 = "GetClassNameW";
+    fn bounds(h: u64, @ptr mut r: [i32]) -> i32 = "GetWindowRect";
+    fn thread_of(h: u64, @ptr mut process: [u32]) -> u32 = "GetWindowThreadProcessId";
+    fn this_thread() -> u32 = "GetCurrentThreadId";
+    fn open_process(access: u32, inherit: i32, id: u32) -> u64 = "OpenProcess";
+    fn process_image(p: u64, flags: u32, @ptr mut path: [u16], @ptr mut n: [u32]) -> i32 = "QueryFullProcessImageNameW";
+    fn monitor_at(p: u64, flags: u32) -> u64 = "MonitorFromPoint";
+    fn monitor_info(m: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW";
+    fn input_desktop(flags: u32, inherit: i32, access: u32) -> u64 = "OpenInputDesktop";
+    fn object_info(o: u64, what: i32, @ptr mut out: [u16], n: u32, @ptr mut needs_: [u32]) -> i32 = "GetUserObjectInformationW";
+    fn close_desktop(d: u64) -> i32 = "CloseDesktop";
+
+    // The compositor.
+    fn dwm_get(h: u64, what: u32, @ptr mut value: [i32], n: u32) -> i32 = "DwmGetWindowAttribute";
+    fn dwm_set(h: u64, what: u32, @ptr value: [i32], n: u32) -> i32 = "DwmSetWindowAttribute";
+    fn compose() -> i32 = "DwmFlush";
+    fn thumb(to: u64, from: u64, @ptr mut id: [u64]) -> i32 = "DwmRegisterThumbnail";
+    fn thumb_drop(id: u64) -> i32 = "DwmUnregisterThumbnail";
+    fn thumb_set(id: u64, @ptr what: [i32]) -> i32 = "DwmUpdateThumbnailProperties";
+    fn thumb_size(id: u64, @ptr mut size: [i32]) -> i32 = "DwmQueryThumbnailSourceSize";
+
+    // Drawing.
+    fn screen_dc(h: u64) -> u64 = "GetDC";
+    fn release_dc(h: u64, d: u64) -> i32 = "ReleaseDC";
+    fn memory_dc(d: u64) -> u64 = "CreateCompatibleDC";
+    fn delete_dc(d: u64) -> i32 = "DeleteDC";
+    fn section(d: u64, @ptr info: [u32], colours: u32, @ptr mut bits: [u64], file: u64, at: u32) -> u64 = "CreateDIBSection";
+    fn select(d: u64, o: u64) -> u64 = "SelectObject";
+    fn delete_object(o: u64) -> i32 = "DeleteObject";
+    fn flush() -> i32 = "GdiFlush";
+    fn font(h: i32, w: i32, e: i32, o: i32, weight: i32, i: u32, u: u32, s: u32, set: u32, out: u32, clip: u32, quality: u32, family: u32, @ptr name: [u16]) -> u64 = "CreateFontW";
+    fn face(d: u64, n: i32, @ptr mut name: [u16]) -> i32 = "GetTextFaceW";
+    fn text_colour(d: u64, c: u32) -> u32 = "SetTextColor";
+    fn back_mode(d: u64, how: i32) -> i32 = "SetBkMode";
+    fn text_metrics(d: u64, @ptr mut m: [i32]) -> i32 = "GetTextMetricsW";
+    fn text_fit(d: u64, @ptr t: [u16], n: i32, most: i32, @ptr mut fits: [i32], each: u64, @ptr mut size: [i32]) -> i32 = "GetTextExtentExPointW";
+    fn text_out(d: u64, x: i32, y: i32, flags: u32, r: u64, @ptr t: [u16], n: u32, gaps: u64) -> i32 = "ExtTextOutW";
+    fn put_pixels(d: u64, x: i32, y: i32, w: u32, h: u32, from_x: i32, from_y: i32, first: u32, lines: u32, @ptr px: [u32], @ptr info: [u32], colours: u32) -> i32 = "SetDIBitsToDevice";
+    fn draw_icon(d: u64, x: i32, y: i32, h: u64, w: i32, t: i32, step: u32, brush: u64, how: u32) -> i32 = "DrawIconEx";
+    fn drop_icon(h: u64) -> i32 = "DestroyIcon";
+    fn extract_icon(@ptr path: [u16], index: i32, w: i32, h: i32, @ptr mut icon: [u64], @ptr mut id: [u32], n: u32, flags: u32) -> u32 = "PrivateExtractIconsW";
+    fn image(inst: u64, id: u64, kind: u32, w: i32, h: i32, flags: u32) -> u64 = "LoadImageW";
+    fn make_icon(@ptr about: [u64]) -> u64 = "CreateIconIndirect";
+    fn mono(w: i32, h: i32, planes: u32, bits: u32, @ptr px: [u8]) -> u64 = "CreateBitmap";
+    fn wallpaper(what: u32, n: u32, @ptr mut out: [u16], how: u32) -> i32 = "SystemParametersInfoW";
+    fn sys_setting(what: u32, n: u32, @ptr mut out: [i32], how: u32) -> i32 = "SystemParametersInfoW";
+
+    // The notification area and starting with Windows.
+    fn notify(what: u32, @ptr data: [u8]) -> i32 = "Shell_NotifyIconW";
+    fn menu() -> u64 = "CreatePopupMenu";
+    fn menu_item(m: u64, flags: u32, id: u64, @ptr text: [u16]) -> i32 = "AppendMenuW";
+    fn pick_menu(m: u64, flags: u32, x: i32, y: i32, reserved: i32, h: u64, r: u64) -> i32 = "TrackPopupMenu";
+    fn drop_menu(m: u64) -> i32 = "DestroyMenu";
+    fn open_key(root: i64, @ptr path: [u16], options: u32, access: u32, @ptr mut key: [u64]) -> i32 = "RegOpenKeyExW";
+    fn read_value(key: u64, @ptr name: [u16], reserved: u64, @ptr mut kind: [u32], @ptr mut data: [u16], @ptr mut n: [u32]) -> i32 = "RegQueryValueExW";
+    fn write_value(key: u64, @ptr name: [u16], reserved: u32, kind: u32, @ptr data: [u16], n: u32) -> i32 = "RegSetValueExW";
+    fn drop_value(key: u64, @ptr name: [u16]) -> i32 = "RegDeleteValueW";
+    fn close_key(key: u64) -> i32 = "RegCloseKey";
+    fn execute(h: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, folder: u64, how: i32) -> i64 = "ShellExecuteW";
+
+    // The process.
+    fn language() -> u16 = "GetUserDefaultUILanguage";
+    fn module(name: u64) -> u64 = "GetModuleHandleW";
+    fn program_path(m: u64, @ptr mut path: [u16], n: u32) -> u32 = "GetModuleFileNameW";
+    fn last_error() -> u32 = "GetLastError";
+    fn close_handle(h: u64) -> i32 = "CloseHandle";
+    fn pause(ms: u32) = "Sleep";
+    fn console(process: u32) -> i32 = "AttachConsole";
+    fn heap() -> u64 = "GetProcessHeap";
+    fn allocate(heap: u64, flags: u32, n: u64) -> u64 = "HeapAlloc";
+    fn free(heap: u64, flags: u32, at: u64) -> i32 = "HeapFree";
+    fn trim(process: i64, low: u64, high: u64) -> i32 = "SetProcessWorkingSetSize";
+    fn mutex(security: u64, owned: i32, @ptr name: [u16]) -> u64 = "CreateMutexW";
+    fn event(security: u64, manual: i32, on: i32, @ptr name: [u16]) -> u64 = "CreateEventW";
+    fn set_event(h: u64) -> i32 = "SetEvent";
+    fn ticks(@ptr mut n: [i64]) -> i32 = "QueryPerformanceCounter";
+    fn ticks_per_second(@ptr mut n: [i64]) -> i32 = "QueryPerformanceFrequency";
+    fn local_time(@ptr mut t: [u16]) = "GetLocalTime";
+    fn com_start(reserved: u64, how: u32) -> i32 = "CoInitializeEx";
+    fn com_make(@ptr class: [u64], outer: u64, context: u32, @ptr id: [u64], @ptr mut out: [u64]) -> i32 = "CoCreateInstance";
+    fn com_free(p: u64) = "CoTaskMemFree";
+}
+
+/// Monitors that take orders through their cable (DDC/CI).
+pub shareable extern service Ddc {
+    fn count(m: u64, @ptr mut n: [u32]) -> i32 = "GetNumberOfPhysicalMonitorsFromHMONITOR";
+    fn list(m: u64, n: u32, @ptr mut out: [u8]) -> i32 = "GetPhysicalMonitorsFromHMONITOR";
+    fn read(p: u64, @ptr mut low: [u32], @ptr mut now: [u32], @ptr mut high: [u32]) -> i32 = "GetMonitorBrightness";
+    fn write(p: u64, v: u32) -> i32 = "SetMonitorBrightness";
+    fn close(p: u64) -> i32 = "DestroyPhysicalMonitor";
+}
+
+/// GDI+, only to read the wallpaper in whatever format it is.
+pub shareable extern service Gdip {
+    fn start(@ptr mut token: [u64], @ptr about: [u64], out: u64) -> i32 = "GdiplusStartup";
+    fn end(token: u64) = "GdiplusShutdown";
+    fn open(@ptr path: [u16], @ptr mut image: [u64]) -> i32 = "GdipLoadImageFromFile";
+    fn width(image: u64, @ptr mut n: [u32]) -> i32 = "GdipGetImageWidth";
+    fn height(image: u64, @ptr mut n: [u32]) -> i32 = "GdipGetImageHeight";
+    fn drop(image: u64) -> i32 = "GdipDisposeImage";
+    fn from_dc(d: u64, @ptr mut g: [u64]) -> i32 = "GdipCreateFromHDC";
+    fn quality(g: u64, how: i32) -> i32 = "GdipSetInterpolationMode";
+    fn draw(g: u64, image: u64, x: i32, y: i32, w: i32, h: i32) -> i32 = "GdipDrawImageRectI";
+    fn drop_graphics(g: u64) -> i32 = "GdipDeleteGraphics";
+}
+
+/// Memory that belongs to Windows, by its address.
+pub shareable extern service Mem {
+    fn read16(@ptr mut to: [u16], from: u64, n: u64) -> u64 = "memcpy";
+    fn read32(@ptr mut to: [u32], from: u64, n: u64) -> u64 = "memcpy";
+    fn read64(@ptr mut to: [u64], from: u64, n: u64) -> u64 = "memcpy";
+    fn write16(to: u64, @ptr from: [u16], n: u64) -> u64 = "memcpy";
+    fn write32(to: u64, @ptr from: [u32], n: u64) -> u64 = "memcpy";
+    fn write64(to: u64, @ptr from: [u64], n: u64) -> u64 = "memcpy";
+    fn zero(to: u64, v: i32, n: u64) -> u64 = "memset";
+}
+
+/// Functions of COM objects, called by their address.
+pub shareable extern service Com {
+    @indirect fn plain(f: u64, this: u64) -> i32;
+    @indirect fn get(f: u64, this: u64, @ptr mut out: [u64]) -> i32;
+    @indirect fn get32(f: u64, this: u64, @ptr mut out: [u32]) -> i32;
+    @indirect fn get_f32(f: u64, this: u64, @ptr mut out: [f32]) -> i32;
+    @indirect fn list(f: u64, this: u64, flow: u32, state: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn item(f: u64, this: u64, i: u32, @ptr mut out: [u64]) -> i32;
+    @indirect fn named(f: u64, this: u64, @ptr id: [u16], @ptr mut out: [u64]) -> i32;
+    @indirect fn wake(f: u64, this: u64, @ptr id: [u64], context: u32, params: u64, @ptr mut out: [u64]) -> i32;
+    @indirect fn property(f: u64, this: u64, @ptr key: [u32], @ptr mut out: [u64]) -> i32;
+    @indirect fn set_f32(f: u64, this: u64, v: f32, why: u64) -> i32;
+    @indirect fn set32(f: u64, this: u64, v: u32, why: u64) -> i32;
+    @indirect fn choose(f: u64, this: u64, @ptr id: [u16], role: u32) -> i32;
+}
+
+/// UTF-16 ending in zero, as Windows expects it.
+pub fn wide(t: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(t) }
+
+/// The text of `units` up to the first zero.
+pub fn narrow(units: [u16]) -> str {
+    let n: u64 = 0u64
+    while n < units.len() && units[n] != 0u16 { n += 1u64 }
+    let out = std.text.Builder.new()
+    let i: u64 = 0u64
+    while i < n {
+        let u = units[i].to_u32()
+        i += 1u64
+        if u >= 55296u32 && u < 56320u32 && i < n && units[i] >= 56320u16 && units[i] < 57344u16 {
+            let _ = out.push_scalar(65536u32 + ((u - 55296u32) << 10u32) + (units[i].to_u32() - 56320u32))
+            i += 1u64
+        } else if u >= 55296u32 && u < 57344u32 { let _ = out.push_scalar(65533u32) } else { let _ = out.push_scalar(u) }
+    }
+    std.text.Builder.finish(move out)
+}
+
+/// The text at an address, which ends in zero.
+pub fn text_at(at: u64) -> str needs { Mem } {
+    if at == 0u64 { return "" }
+    let units: Vec<u16> = []
+    let one: [u16; 1] = [0u16]
+    let p = at
+    loop {
+        let _ = Mem.read16(mut one, p, 2u64)
+        if one[0] == 0u16 { break }
+        units.push(one[0])
+        p += 2u64
+    }
+    narrow(units.view_of())
+}
+
+/// A copy of a text that Windows can keep for as long as the program runs.
+pub fn kept(t: str) -> u64 needs { Win, Mem } {
+    let units = wide(t)
+    let at = Win.allocate(Win.heap(), 0u32, units.len() * 2u64)
+    let _ = Mem.write16(at, units.view_of(), units.len() * 2u64)
+    at
+}
+
+/// The header of an image of 32 bits per pixel whose first row is the top one.
+pub fn image_header(w: i32, h: i32) -> [u32; 11] {
+    [40u32, w.to_u32(), 0u32.wrapping_sub(h.to_u32()), 2097153u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+}
+
+/// An identifier written as Microsoft does, `0c733a8b-2a1c-11ce-ade5-00aa0044773d`, in memory.
+pub fn guid(text: str) -> [u64; 2] {
+    let digits: Vec<u64> = []
+    for c in text.lower().chars() {
+        let n: u32 = c
+        if n >= 48u32 && n <= 57u32 { digits.push((n - 48u32).to_u64()) } else if n >= 97u32 && n <= 102u32 { digits.push((n - 87u32).to_u64()) }
+    }
+    if digits.len() != 32u64 { return [0u64, 0u64] }
+    let byte = [3u64, 2u64, 1u64, 0u64, 5u64, 4u64, 7u64, 6u64, 8u64, 9u64, 10u64, 11u64, 12u64, 13u64, 14u64, 15u64]
+    let out: [u64; 2] = [0u64, 0u64]
+    for i in 0u64..16u64 {
+        let v = (digits[byte[i] * 2u64] << 4u32) | digits[byte[i] * 2u64 + 1u64]
+        out[i / 8u64] = out[i / 8u64] | (v << ((i % 8u64) * 8u64).to_u32())
+    }
+    out
+}
+
+/// The address of the function number `i` of a COM object.
+pub fn slot(this: u64, i: u64) -> u64 needs { Mem } {
+    let p: [u64; 1] = [0u64]
+    let _ = Mem.read64(mut p, this, 8u64)
+    let at = p[0] + i * 8u64
+    let _ = Mem.read64(mut p, at, 8u64)
+    p[0]
+}
+
+pub fn release(this: u64) needs { Mem, Com } { if this != 0u64 { let _ = Com.plain(slot(this, 2u64), this) } }
+
+/// Milliseconds on a clock that never goes back.
+pub fn now_ms() -> f64 needs { Win } {
+    let t: [i64; 1] = [0i64]
+    let f: [i64; 1] = [1i64]
+    let _ = Win.ticks(mut t)
+    let _ = Win.ticks_per_second(mut f)
+    t[0].to_f64() * 1000.0 / f[0].to_f64()
+}
+
+test "win: identifiers are laid out as Windows expects" {
+    let g = guid("0C733A8B-2A1C-11CE-ADE5-00AA0044773D")
+    assert g[0] == 0x11ce2a1c0c733a8bu64 && g[1] == 0x3d774400aa00e5adu64
+}
+
+test "win: text goes to Windows and comes back" {
+    for t in ["", "Olá, visão", "日本 🩸"] { assert narrow(wide(t).view_of()) == t }
+}

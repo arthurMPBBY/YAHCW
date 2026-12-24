@@ -1,0 +1,243 @@
+/// The life of the program: it waits for a corner or for the shortcut, and otherwise sleeps.
+namespace yahcw
+
+const VERSION: str = "2.0.0"
+const DEFAULT_SETTINGS: str = """
+{
+  "corners": ["TopLeft", "BottomRight"],
+  "dwellMs": 120,
+  "triggerSizePx": 2,
+  "rearmDistancePx": 24,
+  "cooldownMs": 0,
+  "hotkeyEnabled": true,
+  "hotkeyModifiers": "Ctrl+Alt",
+  "hotkeyKey": "Space",
+  "motionPercent": 100,
+  "isPaused": false,
+  "blockedProcesses": []
+}
+
+"""
+
+struct App {
+    leaving: bool = false
+    o: Overview
+    cfg: Config
+    file: str
+    control: u64
+    watch: Watch = Watch {}
+    icon: u64 = 0u64
+    taskbar_message: u32 = 0u32
+    quit: bool = false
+    /// Open once, wait, close and end. It is how the program measures itself.
+    trial: bool = false
+}
+
+/// Beside the program when there is one there, like the first version; if not, with the user.
+fn settings_file() -> str needs { Win, std.sys.Fs, std.sys.Env } {
+    let here = program_file()
+    let folder = folder_of(here)
+    let beside = "$folder\\yahcw.config.json"
+    if std.sys.Fs.exists(beside) ?? false { return beside }
+    let .Some(home) = std.sys.Env.var("LOCALAPPDATA") else { return beside }
+    "$home\\YAHCW\\yahcw.config.json"
+}
+
+fn App.motion(a: App) -> f32 needs { Win } {
+    let on: [i32; 1] = [1i32]
+    let _ = Win.sys_setting(0x1042u32, 0u32, mut on, 0u32)
+    if on[0] == 0i32 { 0.0 } else { a.cfg.motion }
+}
+
+fn App.open(mut a: App, k: Lanes) needs { Win, Mem, Gdip, std.tasks.Tasks } {
+    if a.o.stage == .Here { a.close(.None); return }
+    // Asked again while the windows still fly home: they land now.
+    if a.o.stage == .Leaving { a.o.clean() }
+    if a.o.stage == .Gone { let (x, y) = pointer(); let (m, area) = screen_at(x, y); a.o.prepare(m, area, k) }
+    a.o.open(a.motion())
+}
+
+/// Take the shortcut. When another program has it, the same one with Shift in the place of Alt is tried.
+fn App.claim_hotkey(mut a: App) needs { Win } {
+    // 0x4000: holding the keys down does not repeat it.
+    if Win.hotkey(a.control, 1i32, a.cfg.mods | 0x4000u32, a.cfg.key) != 0i32 { return }
+    let other = (a.cfg.mods & 0xEu32) | 4u32
+    let ok = other != a.cfg.mods && other != 4u32 && Win.hotkey(a.control, 1i32, other | 0x4000u32, a.cfg.key) != 0i32
+    a.o.note = if ok { say(a.o.pt, "${keys_text(a.o.pt, a.cfg.mods, a.cfg.key)} está em uso. Vale ${keys_text(a.o.pt, other, a.cfg.key)}", "${keys_text(a.o.pt, a.cfg.mods, a.cfg.key)} is taken. Use ${keys_text(a.o.pt, other, a.cfg.key)}") } else { say(a.o.pt, "${keys_text(a.o.pt, a.cfg.mods, a.cfg.key)} está em uso por outro programa", "${keys_text(a.o.pt, a.cfg.mods, a.cfg.key)} is taken by another program") }
+    a.o.note_until = 0.0
+}
+
+fn App.close(mut a: App, to: Option<u64>) needs { Win } { a.o.leave(to) }
+
+fn App.look(mut a: App, k: Lanes) -> u32 needs { Win, Mem, Gdip, std.tasks.Tasks } {
+    if a.cfg.paused { return 1000u32 }
+    let (x, y) = pointer()
+    let (m, area) = screen_at(x, y)
+    let front = Win.foreground()
+    let seen = Look { x, y, now: now_ms().to_i64(), screen: area, front, allowed: true }
+    // The questions about the state of Windows are only asked when the pointer is on a corner.
+    let pause = a.watch.pause(a.cfg, seen)
+    if pause == 90u32 { a.o.warm(area); a.o.rest() }
+    if pause < 90u32 { seen.allowed = objection(a.cfg, front).len() == 0u64 }
+    match a.watch.look(a.cfg, seen) {
+        .Prepare => a.o.prepare(m, area, k)
+        .Open => a.open(k)
+        .Nothing => {
+            if a.o.stage == .Ready && a.watch.phase != .Resting { a.o.forget() }
+            // The pointer came while the last one was still closing, so nothing is ready yet.
+            if a.o.stage == .Gone && a.watch.phase == .Resting && a.cfg.dwell < 800i64 { a.o.prepare(m, area, k) }
+        }
+    }
+    pause
+}
+
+fn App.on_key(mut a: App, vk: u64) needs { Win } {
+    let ctrl = Win.key_state(0x11i32) < 0i16
+    let shift = Win.key_state(0x10i32) < 0i16
+    if vk == 0x1Bu64 { if a.o.query.len() > 0u64 { a.o.search("") } else { a.close(.None) } }
+    else if vk == 0x0Du64 { a.o.enter() }
+    else if vk == 0x25u64 { a.o.walk(-1i32, 0i32) }
+    else if vk == 0x26u64 { a.o.walk(0i32, -1i32) }
+    else if vk == 0x27u64 { a.o.walk(1i32, 0i32) }
+    else if vk == 0x28u64 { a.o.walk(0i32, 1i32) }
+    else if vk == 0x09u64 { a.o.next(shift) }
+    else if vk == 0x57u64 && ctrl { a.o.shut(a.o.picked) }
+    else if vk == 0x08u64 && a.o.query.len() > 0u64 {
+        let q = std.text.Builder.new()
+        let n: u64 = 0u64
+        for _ in a.o.query.chars() { n += 1u64 }
+        let i: u64 = 0u64
+        for c in a.o.query.chars() { i += 1u64; if i < n && !ctrl { let _ = q.push_scalar(c) } }
+        a.o.search(std.text.Builder.finish(move q))
+    }
+}
+
+fn App.on_letter(mut a: App, c: u64) needs { Win } {
+    if c < 32u64 || c == 127u64 || c >= 0xD800u64 && c < 0xE000u64 || a.o.query.len() > 100u64 { return }
+    if c == 32u64 && a.o.query.len() == 0u64 { return }
+    let q = std.text.Builder.new()
+    let _ = q.push_str(a.o.query)
+    let _ = q.push_scalar(c.to_u32())
+    a.o.search(std.text.Builder.finish(move q))
+}
+
+fn App.settings(mut a: App) needs { Win, std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(a.file)? { std.sys.Fs.make_dir_all(folder_of(a.file))?; std.sys.write_text(a.file, DEFAULT_SETTINGS)? }
+    } catch { _ => return }
+    let _ = Win.execute(0u64, wide("open").view_of(), wide(a.file).view_of(), 0u64, 0u64, 1i32)
+}
+
+fn App.on_message(mut a: App, m: [u64; 6], k: Lanes) needs { Win, Mem, Gdip, std.sys.Fs, std.tasks.Tasks } {
+    let what = m[1].to_u32()
+    let w = m[2]
+    let l = m[3].to_i64()
+    let x = (l & 0xFFFFi64).to_i16().to_f32()
+    let y = ((l >> 16i64) & 0xFFFFi64).to_i16().to_f32()
+    if m[0] == a.o.window {
+        if what == 0x200u32 { a.o.point(x, y, k); return }
+        if what == 0x201u32 || what == 0x207u32 { a.o.point(x, y, k); a.o.press(x, y, k); return }
+        if what == 0x202u32 || what == 0x208u32 { a.o.lift(x, y, what == 0x208u32, k); return }
+        if what == 0x20Au32 { a.o.wheel(x - a.o.area.l.to_f32(), y - a.o.area.t.to_f32(), ((w >> 16u32) & 0xFFFFu64).to_i16().to_f32() / 120.0, k); return }
+        if what == 0x100u32 && a.o.stage == .Here { a.on_key(w); return }
+        if what == 0x102u32 && a.o.stage == .Here { a.on_letter(w); return }
+        // Another window took its place: it is not needed any more.
+        if what == RELAYED + 6u32 && (w & 0xFFFFu64) == 0u64 && Win.foreground() != a.o.window && !a.trial { a.close(.None); return }
+        if what == RELAYED + 0x0Fu32 && a.o.stage == .Here { a.o.stale = a.o.full.all(); return }
+        if what == RELAYED + 0x7Eu32 { a.close(.None); return }
+    }
+    if what == 0x312u32 { a.open(k); return }
+    if what == TRAY_MESSAGE {
+        let event = (l & 0xFFFFi64)
+        if event == 0x202i64 { a.open(k) }
+        if event == 0x205i64 {
+            match tray_menu(a.control, a.cfg.paused, a.o.pt) {
+                .Open => a.open(k)
+                .Pause => a.cfg.paused = !a.cfg.paused
+                .Settings => a.settings()
+                .Quit => a.quit = true
+                .None => {}
+            }
+        }
+        return
+    }
+    if what == RELAYED + 0x3FFu32 && w == a.taskbar_message.to_u64() { let _ = tray(a.control, a.icon, true); return }
+    // The wallpaper or another setting of Windows changed.
+    if what == RELAYED + 0x1Au32 { a.o.soft = []; a.o.accent = accent_colour() }
+    if what == RELAYED + 0x10u32 || what == RELAYED + 0x16u32 { a.quit = true }
+}
+
+fn App.live(mut a: App, k: Lanes, activated: u64) needs { Win, Mem, Gdip, std.sys.Fs, std.tasks.Tasks } {
+    let m: [u64; 6] = [0u64; 6]
+    let began = now_ms()
+    let seen: [i64; 1] = [0i64]
+    while !a.quit {
+        while Win.next_message(mut m, 0u64, 0u32, 0u32, 1u32) != 0i32 {
+            if m[1].to_u32() == 0x100u32 { let _ = Win.translate(m) }
+            let _ = Win.dispatch(m)
+            a.on_message(m, k)
+        }
+        while k.news.try_recv() is .Ok(n) { a.o.hear(move n, k) }
+        a.o.tick(k)
+        let before = a.o.stage
+        let more = a.o.step()
+        if before == .Leaving && a.o.stage == .Gone { if a.trial { a.quit = true } }
+        // The corners are watched during the flight home too, so it can be opened again at any time.
+        if a.o.stage == .Leaving {
+            if !a.leaving { a.leaving = true; a.watch.closed(a.cfg, now_ms().to_i64()) }
+            if !a.trial { let _ = a.look(k) }
+        } else { a.leaving = false }
+        if a.trial {
+            if a.o.stage == .Gone && seen[0] == 0i64 { a.open(k); seen[0] = 1i64 }
+            if a.o.stage == .Here && now_ms() - began > 1500.0 { a.close(.None) }
+        }
+        if more { continue }
+        let wait = if a.o.stage == .Here { 200u32 } else { a.look(k) }
+        if a.o.stage == .Leaving || a.o.stage == .Here && wait != 200u32 { continue }
+        if Win.wait_input(1u32, [activated], wait, 0x4FFu32, 4u32) == 0u32 { a.open(k) }
+    }
+    if a.o.stage != .Gone { a.o.clean() }
+}
+
+pub fn run(trial: bool) -> u8 needs { Win, Mem, Ddc, Gdip, Com, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } {
+    let suffix = if trial { ".Trial" } else { "" }
+    let lock = Win.mutex(0u64, 0i32, wide("Local\\YAHCW2$suffix.Mutex").view_of())
+    let another = Win.last_error() == 183u32
+    let activated = Win.event(0u64, 0i32, 0i32, wide("Local\\YAHCW2$suffix.Open").view_of())
+    if another {
+        // It is already here: ask that one to open.
+        let _ = Win.allow_foreground(0xFFFFFFFFu32)
+        let _ = Win.set_event(activated)
+        return 0u8
+    }
+    register_class()
+    let control = control_window()
+    let file = settings_file()
+    let cfg = config_from(std.sys.Fs.read_text(file) ?? "")
+    let a = App { o: Overview { window: overview_window(), accent: accent_colour(), pt: speaks_portuguese() }, cfg, file, control, trial }
+    if !trial {
+        a.taskbar_message = Win.message_id(wide("TaskbarCreated").view_of())
+        a.icon = icon_from(mark(32i32, a.o.accent), 32i32)
+        let _ = tray(control, a.icon, true)
+        // 0x4000: holding the keys down does not repeat it.
+        if a.cfg.hotkey { a.claim_hotkey() }
+    }
+    let k = Lanes { jobs: std.sync.Channel.new(0u64), icons: std.sync.Channel.new(0u64), news: std.sync.Channel.new(0u64), window: control, pt: a.o.pt }
+    scope {
+        let t0 = fork { serve_jobs(k) }
+        let t1 = fork { serve_icons(k) }
+        a.live(k, activated)
+        std.sync.Channel.close(k.jobs)
+        std.sync.Channel.close(k.icons)
+        std.tasks.Task.join_ok(move t0)
+        std.tasks.Task.join_ok(move t1)
+    }
+    let Lanes { jobs, icons, news, .. } = move k
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move icons)
+    std.sync.Channel.release(move news)
+    if !trial { let _ = tray(control, 0u64, false) }
+    if trial { std.sys.Stdio.eprintln("windows ${a.o.icons.len()} programs; ready in ${(a.o.prepared_in * 100.0).to_i64()} us/10; ${a.o.frames} frames, slowest ${(a.o.slowest * 100.0).to_i64()} us/10") }
+    let _ = Win.close_handle(lock)
+    0u8
+}
