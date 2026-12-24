@@ -48,3 +48,7 @@ pwsh scripts/build.ps1   # dist\YAHCW.exe
 ```
 
 Medições, configurações, arquitetura e limites estão no [README em inglês](README.md).
+
+## Licença
+
+[MIT](LICENSE).

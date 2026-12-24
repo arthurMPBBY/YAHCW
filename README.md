@@ -103,3 +103,7 @@ The window is prepared while hidden, during the rest in the corner, and then sho
 - Blood is pre-alpha. This builds with 0.0.22 exactly.
 
 The C# version is [in the history](https://github.com/arthurMPBBY/YAHCW/tree/8d9c74a). Code adapted from [vein](https://github.com/p-otero/vein) is credited in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+## License
+
+[MIT](LICENSE).
