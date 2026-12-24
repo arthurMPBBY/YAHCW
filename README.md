@@ -65,7 +65,7 @@ Tray menu, **Edit settings**. The file is `yahcw.config.json` beside the program
 | `dwellMs` | `120` | How long the pointer rests before it opens |
 | `triggerSizePx` | `2` | Size of the corner |
 | `rearmDistancePx` | `24` | How far to leave before it can open again |
-| `cooldownMs` | `350` | Pause between two openings |
+| `cooldownMs` | `0` | Extra pause between two openings |
 | `hotkeyEnabled` | `true` | |
 | `hotkeyModifiers`, `hotkeyKey` | `Ctrl+Alt`, `Space` | |
 | `motionPercent` | `100` | Length of the animations. `0` turns them off |

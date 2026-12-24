@@ -8,7 +8,7 @@ pub struct Config {
     dwell: i64 = 120i64
     trigger: i32 = 2i32
     rearm: i32 = 24i32
-    cooldown: i64 = 350i64
+    cooldown: i64 = 0i64
     hotkey: bool = true
     mods: u32 = 3u32
     key: u32 = 32u32

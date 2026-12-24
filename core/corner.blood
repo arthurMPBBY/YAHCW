@@ -67,7 +67,9 @@ pub fn Watch.look(mut w: Watch, cfg: Config, k: Look) -> Verdict {
         .Disarmed => { if d >= cfg.rearm { w.phase = .Armed } }
         .Armed => {
             if d > cfg.trigger { return .Nothing }
-            if !k.allowed || k.now < w.quiet_until { w.phase = .Disarmed; return .Nothing }
+            if !k.allowed { w.phase = .Disarmed; return .Nothing }
+            // Too early only means later: the pointer does not have to leave and come back.
+            if k.now < w.quiet_until { return .Nothing }
             w.phase = .Resting
             w.since = k.now
             w.front = k.front
@@ -83,7 +85,8 @@ pub fn Watch.look(mut w: Watch, cfg: Config, k: Look) -> Verdict {
     .Nothing
 }
 
-/// The overview went away: do not open it again until the pointer leaves and a moment passes.
+/// The overview is going away. A pointer still on the corner has to leave it first; one that is
+/// anywhere else can come straight back.
 pub fn Watch.closed(mut w: Watch, cfg: Config, now: i64) { w.phase = .Disarmed; w.quiet_until = now + cfg.cooldown }
 
 /// How long to sleep until the next look, in ms. Far from the corners nothing is urgent.
@@ -127,15 +130,26 @@ test "corner: a held button or a new window in front cancels the wait" {
     assert w.look(cfg, seen(0i32, 0i32, 3000i64)) == .Nothing
 }
 
-test "corner: after closing it needs to leave and to wait" {
+test "corner: closed from the corner it has to leave, closed from elsewhere it opens at once" {
     let cfg = Config {}
     let w = Watch {}
     w.closed(cfg, 1000i64)
     assert w.look(cfg, seen(0i32, 0i32, 5000i64)) == .Nothing
-    let _ = w.look(cfg, seen(500i32, 500i32, 1010i64))
-    assert w.look(cfg, seen(0i32, 0i32, 1020i64)) == .Nothing
-    let _ = w.look(cfg, seen(500i32, 500i32, 5000i64))
-    assert w.look(cfg, seen(0i32, 0i32, 5010i64)) == .Prepare
+    let _ = w.look(cfg, seen(500i32, 500i32, 5010i64))
+    assert w.look(cfg, seen(0i32, 0i32, 5020i64)) == .Prepare
+    w.closed(cfg, 6000i64)
+    let _ = w.look(cfg, seen(500i32, 500i32, 6001i64))
+    assert w.look(cfg, seen(0i32, 0i32, 6010i64)) == .Prepare
+    assert w.look(cfg, seen(0i32, 0i32, 6010i64 + cfg.dwell)) == .Open
+}
+
+test "corner: a pointer that comes too early only waits" {
+    let cfg = Config { cooldown: 300i64 }
+    let w = Watch {}
+    w.closed(cfg, 1000i64)
+    let _ = w.look(cfg, seen(500i32, 500i32, 1001i64))
+    assert w.look(cfg, seen(0i32, 0i32, 1100i64)) == .Nothing
+    assert w.look(cfg, seen(0i32, 0i32, 1300i64)) == .Prepare
 }
 
 test "corner: every corner in use works on a screen to the left" {

@@ -54,6 +54,8 @@ pub struct Tile {
 pub struct Overview {
     window: u64
     stage: Stage = .Gone
+    /// When the memory goes back to Windows. Zero: it already did.
+    trim_at: f64 = 0.0
     screen: u64 = 0u64
     area: Box4 = NOWHERE
     scale: f32 = 1.0
@@ -351,7 +353,13 @@ fn Overview.clean(mut o: Overview) needs { Win } {
     o.base = Canvas {}
     o.full = Canvas {}
     o.ink.close()
-    // What is left in memory is small and rarely used, so Windows can have the rest.
+    o.trim_at = now_ms() + 3000.0
+}
+
+/// Nobody came back for a while: what is left in memory is rarely used, so Windows can have the rest.
+pub fn Overview.rest(mut o: Overview) needs { Win } {
+    if o.stage != .Gone || o.trim_at == 0.0 || now_ms() < o.trim_at { return }
+    o.trim_at = 0.0
     let _ = Win.trim(-1i64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64)
 }
 
