@@ -39,7 +39,7 @@ From the pointer touching the corner to the overview having the keyboard: **177 
 
 ## Use it
 
-Build it (below) and run `YAHCW.exe`. It lives in the tray.
+**[Download YAHCW.exe](https://github.com/arthurMPBBY/YAHCW/releases/latest/download/YAHCW.exe)** and run it. It lives in the tray. The file is not signed, so Windows may warn you the first time. You can also [build it yourself](#build).
 
 | | |
 |---|---|

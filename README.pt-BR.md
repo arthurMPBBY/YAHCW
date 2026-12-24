@@ -24,7 +24,7 @@ Um `.exe` só. Sem .NET, sem Electron, sem programa auxiliar, sem instalador.
 
 ## Usar
 
-Compile (abaixo) e abra o `YAHCW.exe`. Ele fica na bandeja.
+**[Baixe o YAHCW.exe](https://github.com/arthurMPBBY/YAHCW/releases/latest/download/YAHCW.exe)** e abra. Ele fica na bandeja. O arquivo não é assinado, então o Windows pode avisar na primeira vez. Também dá para [compilar](#compilar).
 
 | | |
 |---|---|
