@@ -1,0 +1,150 @@
+/// Decides when resting the pointer on a corner opens the overview.
+///
+/// It is told where the pointer is and what time it is, so it can be tested without a screen.
+namespace yahcw
+
+@derive(Copy, Eq) pub enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+
+pub const EVERY_CORNER: [Corner; 4] = [Corner.TopLeft, Corner.TopRight, Corner.BottomLeft, Corner.BottomRight]
+
+pub fn Corner.name(c: Corner) -> str {
+    match c { .TopLeft => "TopLeft", .TopRight => "TopRight", .BottomLeft => "BottomLeft", .BottomRight => "BottomRight" }
+}
+
+pub fn corner_named(text: str) -> Option<Corner> {
+    let t = text.trim().lower()
+    for c in EVERY_CORNER { if c.name().lower() == t { return .Some(c) } }
+    .None
+}
+
+/// The last pixel of the screen in that corner.
+pub fn Corner.point(c: Corner, s: Box4) -> (i32, i32) {
+    match c {
+        .TopLeft => (s.l, s.t)
+        .TopRight => (s.r - 1i32, s.t)
+        .BottomLeft => (s.l, s.b - 1i32)
+        .BottomRight => (s.r - 1i32, s.b - 1i32)
+    }
+}
+
+/// Disarmed: the pointer has to leave the corner first. Armed: ready. Resting: counting.
+@derive(Copy, Eq) pub enum Phase { Disarmed, Armed, Resting }
+
+@derive(Copy) pub struct Watch {
+    phase: Phase = Phase.Disarmed
+    since: i64 = 0i64
+    /// Nothing opens before this time.
+    quiet_until: i64 = 0i64
+    /// The window in front when the pointer came. If it changes, the wait is cancelled.
+    front: u64 = 0u64
+    at: Corner = Corner.TopLeft
+}
+
+@derive(Copy, Eq) pub enum Verdict { Nothing, Prepare, Open }
+
+/// How the pointer is seen in one look.
+@derive(Copy) pub struct Look { x: i32, y: i32, now: i64, screen: Box4, front: u64, allowed: bool }
+
+fn off(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+
+/// The nearest corner in use and how far it is, in pixels along the longest axis.
+fn nearest(corners: [Corner], k: Look) -> Option<(Corner, i32)> {
+    let best: Option<(Corner, i32)> = .None
+    for c in corners {
+        let (cx, cy) = c.point(k.screen)
+        let d = std.num.max(off(k.x, cx), off(k.y, cy))
+        let closer = match best { .Some((_, b)) => d < b, .None => true }
+        if closer { best = .Some((c, d)) }
+    }
+    best
+}
+
+pub fn Watch.look(mut w: Watch, cfg: Config, k: Look) -> Verdict {
+    let .Some((corner, d)) = nearest(cfg.corners.view_of(), k) else { return .Nothing }
+    // A hand that rests is never perfectly still.
+    let resting = d <= std.num.max(cfg.trigger, 8i32)
+    match w.phase {
+        .Disarmed => { if d >= cfg.rearm { w.phase = .Armed } }
+        .Armed => {
+            if d > cfg.trigger { return .Nothing }
+            if !k.allowed || k.now < w.quiet_until { w.phase = .Disarmed; return .Nothing }
+            w.phase = .Resting
+            w.since = k.now
+            w.front = k.front
+            w.at = corner
+            return .Prepare
+        }
+        .Resting => {
+            if !k.allowed { w.phase = .Disarmed; return .Nothing }
+            if !resting || k.front != w.front || corner != w.at { w.phase = .Armed; return .Nothing }
+            if k.now - w.since >= cfg.dwell { w.phase = .Disarmed; return .Open }
+        }
+    }
+    .Nothing
+}
+
+/// The overview went away: do not open it again until the pointer leaves and a moment passes.
+pub fn Watch.closed(mut w: Watch, cfg: Config, now: i64) { w.phase = .Disarmed; w.quiet_until = now + cfg.cooldown }
+
+/// How long to sleep until the next look, in ms. Far from the corners nothing is urgent.
+pub fn Watch.pause(w: Watch, cfg: Config, k: Look) -> u32 {
+    if w.phase == .Resting { return 8u32 }
+    match nearest(cfg.corners.view_of(), k) { .Some((_, d)) => if d <= 160i32 { 12u32 } else { 90u32 }, .None => 500u32 }
+}
+
+const TEST_SCREEN: Box4 = Box4 { l: 0i32, t: 0i32, r: 1920i32, b: 1080i32 }
+priv fn seen(x: i32, y: i32, now: i64) -> Look { Look { x, y, now, screen: TEST_SCREEN, front: 7u64, allowed: true } }
+
+test "corner: resting opens it once, and only after the wait" {
+    let cfg = Config {}
+    let w = Watch {}
+    assert w.look(cfg, seen(0i32, 0i32, 0i64)) == .Nothing
+    assert w.phase == .Disarmed
+    let _ = w.look(cfg, seen(500i32, 500i32, 10i64))
+    assert w.look(cfg, seen(0i32, 0i32, 20i64)) == .Prepare
+    assert w.look(cfg, seen(1i32, 3i32, 60i64)) == .Nothing
+    assert w.look(cfg, seen(0i32, 0i32, 20i64 + cfg.dwell)) == .Open
+    assert w.look(cfg, seen(0i32, 0i32, 9000i64)) == .Nothing
+}
+
+test "corner: passing by does not open it" {
+    let cfg = Config {}
+    let w = Watch {}
+    let _ = w.look(cfg, seen(500i32, 500i32, 0i64))
+    assert w.look(cfg, seen(0i32, 0i32, 10i64)) == .Prepare
+    assert w.look(cfg, seen(40i32, 0i32, 20i64)) == .Nothing
+    assert w.look(cfg, seen(0i32, 0i32, 500i64)) == .Prepare
+}
+
+test "corner: a held button or a new window in front cancels the wait" {
+    let cfg = Config {}
+    let w = Watch {}
+    let _ = w.look(cfg, seen(500i32, 500i32, 0i64))
+    let _ = w.look(cfg, seen(0i32, 0i32, 10i64))
+    assert w.look(cfg, Look { front: 8u64, ..seen(0i32, 0i32, 900i64) }) == .Nothing
+    assert w.look(cfg, seen(0i32, 0i32, 910i64)) == .Prepare
+    assert w.look(cfg, Look { allowed: false, ..seen(0i32, 0i32, 1900i64) }) == .Nothing
+    assert w.look(cfg, seen(0i32, 0i32, 3000i64)) == .Nothing
+}
+
+test "corner: after closing it needs to leave and to wait" {
+    let cfg = Config {}
+    let w = Watch {}
+    w.closed(cfg, 1000i64)
+    assert w.look(cfg, seen(0i32, 0i32, 5000i64)) == .Nothing
+    let _ = w.look(cfg, seen(500i32, 500i32, 1010i64))
+    assert w.look(cfg, seen(0i32, 0i32, 1020i64)) == .Nothing
+    let _ = w.look(cfg, seen(500i32, 500i32, 5000i64))
+    assert w.look(cfg, seen(0i32, 0i32, 5010i64)) == .Prepare
+}
+
+test "corner: every corner in use works on a screen to the left" {
+    let cfg = Config { corners: [.TopRight, .BottomLeft] }
+    let s = Box4 { l: -1920i32, t: 0i32, r: 0i32, b: 1080i32 }
+    for p in [(-1i32, 0i32), (-1920i32, 1079i32)] {
+        let w = Watch { phase: .Armed }
+        assert w.look(cfg, Look { x: p.0, y: p.1, now: 0i64, screen: s, front: 0u64, allowed: true }) == .Prepare
+    }
+    let w = Watch { phase: .Armed }
+    assert w.look(cfg, Look { x: -1920i32, y: 0i32, now: 0i64, screen: s, front: 0u64, allowed: true }) == .Nothing
+}

@@ -1,0 +1,66 @@
+/// Rectangles, easing and springs. Nothing here knows about Windows.
+namespace yahcw
+
+@derive(Copy, Eq) pub struct Box4 { l: i32, t: i32, r: i32, b: i32 }
+
+pub const NOWHERE: Box4 = Box4 { l: 0i32, t: 0i32, r: 0i32, b: 0i32 }
+
+pub fn Box4.w(z: Box4) -> i32 { z.r - z.l }
+pub fn Box4.h(z: Box4) -> i32 { z.b - z.t }
+pub fn Box4.is_empty(z: Box4) -> bool { z.r <= z.l || z.b <= z.t }
+pub fn Box4.has(z: Box4, x: i32, y: i32) -> bool { x >= z.l && x < z.r && y >= z.t && y < z.b }
+pub fn Box4.moved(z: Box4, dx: i32, dy: i32) -> Box4 { Box4 { l: z.l + dx, t: z.t + dy, r: z.r + dx, b: z.b + dy } }
+
+pub fn Box4.joined(a: Box4, b: Box4) -> Box4 {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Box4 { l: std.num.min(a.l, b.l), t: std.num.min(a.t, b.t), r: std.num.max(a.r, b.r), b: std.num.max(a.b, b.b) }
+}
+
+/// A rectangle in the design, in fractions of a pixel.
+@derive(Copy) pub struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.grown(r: Rect, by: f32) -> Rect { rect(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by) }
+pub fn Rect.has(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+pub fn Rect.towards(a: Rect, b: Rect, t: f32) -> Rect { rect(mix(a.x, b.x, t), mix(a.y, b.y, t), mix(a.w, b.w, t), mix(a.h, b.h, t)) }
+pub fn Rect.pixels(r: Rect) -> Box4 {
+    let l = std.f32.round(r.x).to_i32()
+    let t = std.f32.round(r.y).to_i32()
+    Box4 { l, t, r: l + std.num.max(std.f32.round(r.w).to_i32(), 1i32), b: t + std.num.max(std.f32.round(r.h).to_i32(), 1i32) }
+}
+pub fn Box4.rect(z: Box4) -> Rect { rect(z.l.to_f32(), z.t.to_f32(), z.w().to_f32(), z.h().to_f32()) }
+
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// How far something is after `ms` of the `total`, from 0 to 1.
+pub fn progress(ms: f32, total: f32) -> f32 { if total <= 0.0 { 1.0 } else { std.f32.clamp(ms / total, 0.0, 1.0) } }
+
+/// Leaves at once and lands softly. It is what the windows fly with.
+pub fn glide(t: f32) -> f32 {
+    let u = 1.0 - std.f32.clamp(t, 0.0, 1.0)
+    1.0 - u * u * u * u
+}
+
+/// Starts and ends still.
+pub fn smooth(t: f32) -> f32 {
+    let u = std.f32.clamp(t, 0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+}
+
+test "geom: easing starts at 0, ends at 1 and never goes back" {
+    assert glide(0.0) == 0.0 && glide(1.0) == 1.0 && glide(2.0) == 1.0
+    assert smooth(0.0) == 0.0 && smooth(1.0) == 1.0
+    let last: f32 = 0.0
+    let steady = true
+    for i in 0u64..100u64 { let v = glide(i.to_f32() / 99.0); if v < last { steady = false }; last = v }
+    assert steady
+}
+
+test "geom: joining with nothing changes nothing" {
+    let a = Box4 { l: 1i32, t: 2i32, r: 3i32, b: 4i32 }
+    assert a.joined(NOWHERE) == a && NOWHERE.joined(a) == a
+    assert a.has(1i32, 2i32) && !a.has(3i32, 4i32)
+}

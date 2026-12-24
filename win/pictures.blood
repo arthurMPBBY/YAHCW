@@ -1,0 +1,180 @@
+/// The icons of the programs and the wallpaper.
+namespace yahcw
+
+/// A piece of memory that Windows and the program both paint on.
+struct Board { dc: u64, bitmap: u64, before: u64, bits: u64, w: i32, h: i32 }
+
+fn board(w: i32, h: i32) -> Board needs { Win, Mem } {
+    let dc = Win.memory_dc(0u64)
+    let bits: [u64; 1] = [0u64]
+    let bitmap = Win.section(dc, image_header(w, h), 0u32, mut bits, 0u64, 0u32)
+    if bits[0] != 0u64 { let _ = Mem.zero(bits[0], 0i32, (w * h).to_u64() * 4u64) }
+    Board { dc, bitmap, before: Win.select(dc, bitmap), bits: bits[0], w, h }
+}
+
+fn Board.take(b: Board) -> Vec<u32> needs { Win, Mem } {
+    let _ = Win.flush()
+    let px: Vec<u32> = Vec.filled((b.w * b.h).to_u64(), 0u32)
+    let n = px.len() * 4u64
+    if b.bits != 0u64 { let _ = Mem.read32(mut px.view_of_mut(), b.bits, n) }
+    let _ = Win.select(b.dc, b.before)
+    let _ = Win.delete_object(b.bitmap)
+    let _ = Win.delete_dc(b.dc)
+    px
+}
+
+const ICON: i32 = 64i32
+
+fn icon_picture(icon: u64) -> Picture needs { Win, Mem } {
+    let b = board(ICON, ICON)
+    let _ = Win.draw_icon(b.dc, 0i32, 0i32, icon, ICON, ICON, 0u32, 0u64, 3u32)
+    let px = b.take()
+    // Old icons have no alpha: what is not black is solid.
+    let any = false
+    for p in px { if p >> 24u32 != 0u32 { any = true; break } }
+    if !any { for i in 0u64..px.len() { if px[i] != 0u32 { px[i] = px[i] | 0xFF000000u32 } } }
+    Picture { w: ICON, h: ICON, px }
+}
+
+/// The icon of a program, or the one its window says it has.
+pub fn icon_of(path: str, h: u64) -> Option<Picture> needs { Win, Mem } {
+    // The windows of store apps belong to a program that has no icon of theirs.
+    if path.len() > 0u64 && !path.lower().ends_with("applicationframehost.exe") {
+        let icon: [u64; 1] = [0u64]
+        let id: [u32; 1] = [0u32]
+        let n = Win.extract_icon(wide(path).view_of(), 0i32, ICON, ICON, mut icon, mut id, 1u32, 0u32)
+        if n > 0u32 && n != 0xFFFFFFFFu32 && icon[0] != 0u64 {
+            let p = icon_picture(icon[0])
+            let _ = Win.drop_icon(icon[0])
+            return .Some(p)
+        }
+    }
+    let got: [u64; 1] = [0u64]
+    for kind in [1u64, 2u64, 0u64] {
+        if Win.ask(h, 0x7Fu32, kind, 0i64, 2u32, 60u32, mut got) != 0i64 && got[0] != 0u64 { return .Some(icon_picture(got[0])) }
+    }
+    for which in [-14i32, -34i32] { let i = Win.class_long(h, which); if i != 0u64 { return .Some(icon_picture(i)) } }
+    .None
+}
+
+// ---- The wallpaper ----
+
+/// Small on purpose: it will be blurred, and it stays in memory while nothing is open.
+pub const SOFT_W: i32 = 192i32
+pub const SOFT_H: i32 = 108i32
+
+fn blur_line(mut px: Vec<[f32; 3]>, from: u64, step: u64, n: u64, radius: i32) {
+    let copy: Vec<[f32; 3]> = Vec.with_capacity(n)
+    for i in 0u64..n { copy.push(px[from + i * step]) }
+    let last = n.to_i32() - 1i32
+    let size = (radius * 2i32 + 1i32).to_f32()
+    for ch in 0u64..3u64 {
+        let sum: f32 = 0.0
+        for k in 0i32 - radius..=radius { sum += copy[std.num.clamp(k, 0i32, last).to_u64()][ch] }
+        for i in 0i32..=last {
+            px[from + i.to_u64() * step][ch] = sum / size
+            sum += copy[std.num.min(i + radius + 1i32, last).to_u64()][ch] - copy[std.num.max(i - radius, 0i32).to_u64()][ch]
+        }
+    }
+}
+
+/// Three averages in a row look like a Gaussian.
+fn soften(mut px: Vec<[f32; 3]>, w: i32, h: i32, radius: i32) {
+    for _ in 0u64..3u64 {
+        for y in 0i32..h { blur_line(mut px, (y * w).to_u64(), 1u64, w.to_u64(), radius) }
+        for x in 0i32..w { blur_line(mut px, x.to_u64(), w.to_u64(), h.to_u64(), radius) }
+    }
+}
+
+/// The wallpaper, small, blurred and darkened, as three numbers per pixel from 0 to 255.
+/// A calm gradient takes its place when it cannot be read.
+pub fn soft_wallpaper(wide_by_high: f32) -> Vec<[f32; 3]> needs { Win, Mem, Gdip } {
+    let path: [u16; 1024] = [0u16; 1024]
+    let _ = Win.wallpaper(0x73u32, 1024u32, mut path, 0u32)
+    let out: Vec<[f32; 3]> = []
+    let token: [u64; 1] = [0u64]
+    if path[0] != 0u16 && Gdip.start(mut token, [1u64, 0u64, 0u64], 0u64) == 0i32 {
+        let image: [u64; 1] = [0u64]
+        if Gdip.open(path, mut image) == 0i32 {
+            let iw: [u32; 1] = [1u32]
+            let ih: [u32; 1] = [1u32]
+            let _ = Gdip.width(image[0], mut iw)
+            let _ = Gdip.height(image[0], mut ih)
+            // It covers the screen, so what is left over is cut on both sides.
+            let shape = iw[0].to_f32() / std.num.max(ih[0], 1u32).to_f32()
+            let w = if shape > wide_by_high { SOFT_W.to_f32() * shape / wide_by_high } else { SOFT_W.to_f32() }
+            let h = if shape > wide_by_high { SOFT_H.to_f32() } else { SOFT_H.to_f32() * wide_by_high / shape }
+            let b = board(SOFT_W, SOFT_H)
+            let g: [u64; 1] = [0u64]
+            if Gdip.from_dc(b.dc, mut g) == 0i32 {
+                let _ = Gdip.quality(g[0], 6i32)
+                let _ = Gdip.draw(g[0], image[0], ((SOFT_W.to_f32() - w) * 0.5).to_i32() - 1i32, ((SOFT_H.to_f32() - h) * 0.5).to_i32() - 1i32, w.to_i32() + 3i32, h.to_i32() + 3i32)
+                let _ = Gdip.drop_graphics(g[0])
+            }
+            for p in b.take() { out.push([((p >> 16u32) & 255u32).to_f32(), ((p >> 8u32) & 255u32).to_f32(), (p & 255u32).to_f32()]) }
+            let _ = Gdip.drop(image[0])
+        }
+        Gdip.end(token[0])
+    }
+    if out.len() == 0u64 { for y in 0i32..SOFT_H { for x in 0i32..SOFT_W { let t = (x + y).to_f32() / (SOFT_W + SOFT_H).to_f32(); out.push([mix(38.0, 70.0, t), mix(44.0, 52.0, t), mix(78.0, 104.0, t)]) } } }
+    soften(mut out, SOFT_W, SOFT_H, 8i32)
+    // Dark enough to read on, whatever the picture is: bright ones are darkened more.
+    let light: f32 = 0.0
+    for p in out { light += p[0] * 0.3 + p[1] * 0.59 + p[2] * 0.11 }
+    let level = light / out.len().to_f32()
+    let keep = std.f32.min(0.62, 62.0 / std.f32.max(level, 1.0))
+    for i in 0u64..out.len() { for ch in 0u64..3u64 { out[i][ch] = out[i][ch] * keep + 4.0 } }
+    out
+}
+
+/// Fill a canvas with it. A little noise keeps the wide gradients from showing steps.
+pub fn spread(mut c: Canvas, soft: [[f32; 3]]) needs { std.tasks.Tasks } {
+    if soft.len() < (SOFT_W * SOFT_H).to_u64() || c.w <= 0i32 { return }
+    let w = c.w
+    let h = c.h
+    // Bands of rows, each one on whatever processor is free.
+    std.tasks.par_for_chunks_mut(mut c.px.view_of_mut(), w.to_u64() * 36u64, { n, mut band => spread_band(mut band, soft, w, h, n.to_i32() * 36i32) })
+}
+
+@overflow(wrap)
+fn spread_band(mut px: [u32], soft: [[f32; 3]], w: i32, h: i32, first: i32) {
+    let sx = (SOFT_W - 1i32).to_f32() / w.to_f32()
+    let sy = (SOFT_H - 1i32).to_f32() / h.to_f32()
+    let line: Vec<[f32; 3]> = Vec.filled(SOFT_W.to_u64(), [0.0, 0.0, 0.0])
+    let seed: u32 = 2463534242u32 ^ (first.to_u32() * 2654435761u32)
+    let row: u64 = 0u64
+    let y = first
+    while row + w.to_u64() <= px.len() {
+        let fy = y.to_f32() * sy
+        let y0 = fy.to_i32()
+        let ty = fy - y0.to_f32()
+        let a = (y0 * SOFT_W).to_u64()
+        let below = a + SOFT_W.to_u64()
+        for i in 0u64..SOFT_W.to_u64() { for ch in 0u64..3u64 { line[i][ch] = mix(soft[a + i][ch], soft[below + i][ch], ty) } }
+        for x in 0u64..w.to_u64() {
+            let fx = x.to_f32() * sx
+            let x0 = fx.to_u64()
+            let tx = fx - x0.to_f32()
+            seed = seed ^ (seed << 13u32)
+            seed = seed ^ (seed >> 17u32)
+            seed = seed ^ (seed << 5u32)
+            let noise = (seed & 255u32).to_f32() / 255.0
+            let p = line[x0]
+            let q = line[x0 + 1u64]
+            px[row + x] = (((mix(p[0], q[0], tx) + noise).to_u32()) << 16u32) | (((mix(p[1], q[1], tx) + noise).to_u32()) << 8u32) | (mix(p[2], q[2], tx) + noise).to_u32()
+        }
+        row += w.to_u64()
+        y += 1i32
+    }
+}
+
+test "pictures: the background covers everything and stays dark" {
+    provide { std.tasks.PoolTasks } {
+    let soft: Vec<[f32; 3]> = Vec.filled((SOFT_W * SOFT_H).to_u64(), [40.0, 50.0, 60.0])
+    let c = Canvas.new(333i32, 77i32)
+    spread(mut c, soft.view_of())
+    let good = true
+    for p in c.px { if (p >> 16u32) < 40u32 || (p >> 16u32) > 41u32 || (p & 255u32) < 60u32 || (p & 255u32) > 61u32 { good = false } }
+    assert good
+    }
+}

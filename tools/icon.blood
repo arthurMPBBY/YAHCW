@@ -1,0 +1,32 @@
+/// Writes the icon of the program: `blood run yahcw.icon.main` makes `assets/yahcw.ico`.
+namespace yahcw.icon
+
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sizes: [i32; 6] = [16i32, 24i32, 32i32, 48i32, 64i32, 256i32]
+    let out = std.bytes.Bytes.new()
+    out.push_u16_le(0u16)
+    out.push_u16_le(1u16)
+    out.push_u16_le(6u16)
+    let at: u32 = 6u32 + 6u32 * 16u32
+    for s in sizes {
+        let n = s.to_u32()
+        let size = 40u32 + n * n * 4u32 + (n + 31u32) / 32u32 * 4u32 * n
+        out.push_byte((n & 255u32).to_u8())
+        out.push_byte((n & 255u32).to_u8())
+        out.push_u16_le(0u16)
+        out.push_u16_le(1u16)
+        out.push_u16_le(32u16)
+        out.push_u32_le(size)
+        out.push_u32_le(at)
+        at += size
+    }
+    for s in sizes {
+        let n = s.to_u32()
+        for v in [40u32, n, n * 2u32, 0x200001u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32] { out.push_u32_le(v) }
+        let px = yahcw.mark(s, 0xFFF43F5Eu32)
+        for y in 0u32..n { for x in 0u32..n { out.push_u32_le(px[((n - 1u32 - y) * n + x).to_u64()]) } }
+        for _ in 0u32..(n + 31u32) / 32u32 * n { out.push_u32_le(0u32) }
+    }
+    std.sys.Fs.make_dir_all("assets")?
+    std.sys.Fs.write("assets/yahcw.ico", std.bytes.Bytes.into_vec(move out))?
+}

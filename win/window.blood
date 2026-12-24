@@ -1,0 +1,66 @@
+/// The window class, and what Windows says to it.
+namespace yahcw
+
+pub const WINDOW_CLASS: str = "YahcwWindow"
+pub const RELAYED: u32 = 0x8400u32
+pub const TRAY_MESSAGE: u32 = 0x8001u32
+pub const NEWS_MESSAGE: u32 = 0x8002u32
+
+/// Windows calls this directly for some messages. The ones that matter go to the queue, so all
+/// the work happens in one place.
+@c_fn("yahcw_window")
+fn on_window_message(h: u64, m: u32, w: u64, l: i64) -> i64 needs { Win } {
+    // Nothing erases the window: the program paints all of it.
+    if m == 0x14u32 { return 1i64 }
+    if m == 0x20u32 && (l & 65535i64) == 1i64 { return 1i64 }
+    if m == 0x0Fu32 { let _ = Win.validate(h, 0u64) }
+    let relayed = m == 0x0Fu32 || m == 0x10u32 || m == 0x06u32 || m == 0x11u32 || m == 0x16u32 || m == 0x7Eu32 || m == 0x1Au32
+    if m >= 0xC000u32 { let _ = Win.post(h, RELAYED + 0x3FFu32, m.to_u64(), l) }
+    else if relayed { let _ = Win.post(h, RELAYED + m, w, l) }
+    if m == 0x10u32 || m == 0x0Fu32 { return 0i64 }
+    Win.default(h, m, w, l)
+}
+
+pub fn register_class() needs { Win, Mem } {
+    let class: [u64; 9] = [0u64, Win.window_proc().raw(), 0u64, Win.module(0u64), 0u64, Win.cursor(0u64, 32512u64), 0u64, 0u64, kept(WINDOW_CLASS)]
+    let _ = Win.register(class)
+}
+
+/// A window that is never seen. It gets the shortcut and the notification area.
+pub fn control_window() -> u64 needs { Win } {
+    Win.create(0u32, wide(WINDOW_CLASS).view_of(), wide("YAHCW control").view_of(), 0x80000000u32, 0i32, 0i32, 0i32, 0i32, 0u64, 0u64, Win.module(0u64), 0u64)
+}
+
+/// The window of the overview. It is always "shown", but cloaked until it is needed: the
+/// compositor takes the cloak off in one frame, with everything already painted.
+pub fn overview_window() -> u64 needs { Win } {
+    let h = Win.create(0x88u32, wide(WINDOW_CLASS).view_of(), wide("YAHCW").view_of(), 0x80000000u32, 0i32, 0i32, 10i32, 10i32, 0u64, 0u64, Win.module(0u64), 0u64)
+    // No animations of Windows, no round corners, no border.
+    let _ = Win.dwm_set(h, 3u32, [1i32], 4u32)
+    let _ = Win.dwm_set(h, 33u32, [1i32], 4u32)
+    let _ = Win.dwm_set(h, 34u32, [-2i32], 4u32)
+    h
+}
+
+pub fn cloak(h: u64, on: bool) needs { Win } { let _ = Win.dwm_set(h, 13u32, [if on { 1i32 } else { 0i32 }], 4u32) }
+
+/// Bring a window to the front and give it the keyboard. Windows only lets the program in front do
+/// that, so when it says no this thread joins the input of the one in front for a moment.
+pub fn take_focus(h: u64) -> bool needs { Win } {
+    let _ = Win.set_foreground(h)
+    let front = Win.foreground()
+    if front == h { return true }
+    if front == 0u64 || Win.is_hung(front) != 0i32 { return false }
+    let p: [u32; 1] = [0u32]
+    let theirs = Win.thread_of(front, mut p)
+    let ours = Win.this_thread()
+    if theirs == 0u32 || theirs == ours || Win.attach_input(ours, theirs, 1i32) == 0i32 { return false }
+    let _ = Win.set_foreground(h)
+    let _ = Win.focus(h)
+    let _ = Win.attach_input(ours, theirs, 0i32)
+    Win.foreground() == h
+}
+
+test "window: the messages that are passed on do not touch the ones of the program" {
+    assert RELAYED + 0x7Eu32 > NEWS_MESSAGE && RELAYED + 0x3FFu32 < 0xC000u32
+}

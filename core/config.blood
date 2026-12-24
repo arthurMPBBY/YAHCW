@@ -1,0 +1,137 @@
+/// The settings, read from `yahcw.config.json`. A broken file never stops the program: each
+/// value that makes no sense keeps its default.
+namespace yahcw
+
+pub struct Config {
+    corners: Vec<Corner> = [Corner.TopLeft, Corner.BottomRight]
+    /// Milliseconds the pointer has to rest.
+    dwell: i64 = 120i64
+    trigger: i32 = 2i32
+    rearm: i32 = 24i32
+    cooldown: i64 = 350i64
+    hotkey: bool = true
+    mods: u32 = 3u32
+    key: u32 = 32u32
+    paused: bool = false
+    /// Multiplies the time of every animation. Zero turns them off.
+    motion: f32 = 1.0
+    /// Programs that keep the corners quiet while they are in front.
+    blocked: Vec<str> = []
+}
+
+fn number(v: std.json.Value, key: str, low: i64, high: i64, otherwise: i64) -> i64 {
+    match v.get_view(key) {
+        .Some(n) => match n.as_i64() { .Some(i) => std.num.clamp(i, low, high), .None => otherwise }
+        .None => otherwise
+    }
+}
+
+fn truth(v: std.json.Value, key: str, otherwise: bool) -> bool {
+    match v.get_view(key) { .Some(b) => b.as_bool() ?? otherwise, .None => otherwise }
+}
+
+fn texts(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(list) {
+        for i in 0u64..list.len() { if list.at_view(i) is .Some(one) { if one.as_str() is .Some(t) { out.push(t) } } }
+    }
+    out
+}
+
+/// `RegisterHotKey` numbers for "Ctrl+Alt", or nothing when a word is unknown.
+pub fn modifiers(text: str) -> Option<u32> {
+    let sum: u32 = 0u32
+    for part in text.split("+") {
+        let p = part.trim().lower()
+        let bit = if p == "alt" { 1u32 } else if p == "ctrl" || p == "control" { 2u32 } else if p == "shift" { 4u32 } else if p == "win" { 8u32 } else { return .None }
+        sum = sum | bit
+    }
+    if sum == 0u32 { .None } else { .Some(sum) }
+}
+
+/// The virtual key for "Space", "Tab", "F9", "K" or "7".
+pub fn key_named(text: str) -> Option<u32> {
+    let k = text.trim().upper()
+    if k == "SPACE" { return .Some(0x20u32) }
+    if k == "TAB" { return .Some(9u32) }
+    if k.len() == 1u64 { let c = k.byte(0u64).to_u32(); if (c >= 65u32 && c <= 90u32) || (c >= 48u32 && c <= 57u32) { return .Some(c) } }
+    if k.starts_with("F") {
+        let n = std.num.parse_u64(k.replace("F", "")) ?? 0u64
+        if n >= 1u64 && n <= 24u64 { return .Some(0x6Fu32 + n.to_u32()) }
+    }
+    .None
+}
+
+pub fn config_from(text: str) -> Config {
+    let c = Config {}
+    // Notepad writes three bytes first that are not part of the JSON.
+    let bytes: [u8] = text
+    let from = if bytes.len() >= 3u64 && bytes[0] == 0xEFu8 && bytes[1] == 0xBBu8 { 3u64 } else { 0u64 }
+    let v = try { std.json.Value.parse_bytes(bytes[from..])? } catch { _ => return c }
+    let corners: Vec<Corner> = []
+    let names = texts(v, "corners")
+    // The first version had one corner to choose and the lower right one always on.
+    if names.len() == 0u64 { if v.get_view("corner") is .Some(one) { if one.as_str() is .Some(t) { names = [t, "BottomRight"] } } }
+    for n in names { if corner_named(n) is .Some(k) { if !corners.contains(k) { corners.push(k) } } }
+    if corners.len() > 0u64 { c.corners = corners }
+    c.dwell = number(v, "dwellMs", 0i64, 5000i64, c.dwell)
+    c.trigger = number(v, "triggerSizePx", 0i64, 50i64, c.trigger.to_i64()).to_i32()
+    c.rearm = std.num.max(number(v, "rearmDistancePx", 4i64, 500i64, c.rearm.to_i64()).to_i32(), c.trigger + 2i32)
+    c.cooldown = number(v, "cooldownMs", 0i64, 10000i64, c.cooldown)
+    c.hotkey = truth(v, "hotkeyEnabled", true)
+    if v.get_view("hotkeyModifiers") is .Some(m) { if m.as_str() is .Some(t) { c.mods = modifiers(t) ?? c.mods } }
+    if v.get_view("hotkeyKey") is .Some(m) { if m.as_str() is .Some(t) { c.key = key_named(t) ?? c.key } }
+    c.paused = truth(v, "isPaused", false)
+    c.motion = number(v, "motionPercent", 0i64, 400i64, 100i64).to_f32() / 100.0
+    for p in texts(v, "blockedProcesses") { let name = p.trim().lower(); if name.len() > 0u64 { c.blocked.push(name.replace(".exe", "")) } }
+    c
+}
+
+/// Whether a program, as its file name, is in the list.
+pub fn Config.blocks(c: Config, program: str) -> bool {
+    let name = program.lower().replace(".exe", "")
+    for b in c.blocked { if b == name { return true } }
+    false
+}
+
+test "config: the file of the first version still works" {
+    let c = config_from("{\"corner\":\"BottomLeft\",\"dwellMs\":180,\"hotkeyModifiers\":\"Ctrl+Shift\",\"hotkeyKey\":\"F9\",\"blockedProcesses\":[\"Game.exe\"]}")
+    assert c.corners.len() == 2u64 && c.corners[0] == .BottomLeft && c.corners[1] == .BottomRight
+    assert c.dwell == 180i64 && c.mods == 6u32 && c.key == 0x78u32
+    assert c.blocks("GAME.EXE") && !c.blocks("notepad.exe")
+}
+
+test "config: broken text gives the defaults" {
+    for t in ["", "{", "[]", "null", "{\"dwellMs\":\"x\",\"corners\":[\"nope\"]}"] {
+        let c = config_from(t)
+        assert c.dwell == 120i64 && c.corners.len() == 2u64 && !c.paused
+    }
+}
+
+test "config: values are kept inside their limits" {
+    let c = config_from("{\"dwellMs\":-5,\"triggerSizePx\":9999,\"rearmDistancePx\":1,\"motionPercent\":0}")
+    assert c.dwell == 0i64 && c.trigger == 50i32 && c.rearm == 52i32 && c.motion == 0.0
+}
+
+test "config: a byte order mark is skipped" {
+    let c = config_from("\u{FEFF}{\"dwellMs\":77}")
+    assert c.dwell == 77i64
+}
+
+/// A shortcut as a person reads it.
+pub fn keys_text(pt: bool, mods: u32, key: u32) -> str {
+    let out = ""
+    if mods & 2u32 != 0u32 { out.push("Ctrl+") }
+    if mods & 1u32 != 0u32 { out.push("Alt+") }
+    if mods & 4u32 != 0u32 { out.push("Shift+") }
+    if mods & 8u32 != 0u32 { out.push("Win+") }
+    if key == 0x20u32 { out.push(if pt { "Espaço" } else { "Space" }) } else if key == 9u32 { out.push("Tab") } else if key >= 0x70u32 && key <= 0x87u32 { out.push("F${key - 0x6Fu32}") } else { let _ = out.push(std.text.from_utf8_lossy([key.to_u8()])) }
+    out
+}
+
+test "config: a shortcut is written as it is read" {
+    assert keys_text(true, 3u32, 0x20u32) == "Ctrl+Alt+Espaço" && keys_text(false, 6u32, 0x78u32) == "Ctrl+Shift+F9" && keys_text(false, 8u32, 75u32) == "Win+K"
+}
+
+/// What is said in the language of the person: Portuguese or, for everybody else, English.
+pub fn say(pt: bool, ours: str, theirs: str) -> str { if pt { ours.clone() } else { theirs.clone() } }

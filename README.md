@@ -1,125 +1,105 @@
-# YAHCW — Yet Another Hot Corners for Windows
+<div align="center">
 
-**YAHCW** é um utilitário leve para Windows que combina a navegação por cantos de tela (*hot corners*) com uma visão geral unificada de janelas ativas, ajuste central de brilho dos monitores e seleção rápida de dispositivos de saída de áudio.
+# YAHCW
 
----
+**Yet Another Hot Corners for Windows, written entirely in [Blood](https://github.com/anomalyco/blood).**
 
-## Recursos Principais
+Throw the pointer into a corner. Every window flies into place, live.
 
-- **Visão Geral Unificada:** Uma interface única em tela cheia exibe miniaturas dinâmicas das janelas abertas (via Desktop Window Manager - DWM), integrada na mesma tela com o controle de brilho e as saídas de áudio.
-- **Dois Cantos de Tela Ativos:** Os cantos superior esquerdo (*Top-Left*, padrão) e inferior direito (*Bottom-Right*) acionam a visão geral. Ambos compartilham as mesmas proteções, com rearmamento controlado e sem acúmulo indesejado de tempo de permanência (*dwell*).
-- **Atalho Global de Teclado:** Suporte a acionamento rápido via teclado (padrão: `Ctrl + Alt + Espaço`).
-- **Ajuste de Brilho Integrado:** Comunicação local via canal seguro (*Named Pipe* restrito ao token do usuário) com o utilitário auxiliar **BrightTray**, permitindo alterar o brilho do monitor diretamente pela tela geral.
-- **Troca Rápida de Saída de Áudio:** Painéis dedicados para alternar a saída de reprodução padrão do Windows (papéis de console e multimídia) em um clique, com restauração automática em caso de falha.
-- **Filtro de Busca e Navegação:** Pesquisa dinâmica por título de janela ou nome de processo com navegação por teclado (`Setas`, `Page Up/Down`, `Enter` para ativar, `Esc` para fechar).
-- **Guardas de Segurança (Fail-Closed):** Bloqueio durante confinamento detectável do cursor, botões do mouse pressionados e área de trabalho insegura (UAC/Winlogon). Aplicativos em tela cheia são permitidos; tela cheia não é tratada como sinônimo de jogo.
+[Português](README.pt-BR.md)
 
----
+![Windows fly into a grid, a search narrows them to one, and Enter goes to it](docs/demo.gif)
 
-## Requisitos do Sistema
+</div>
 
-- **Sistema Operacional:** Windows 10 ou Windows 11 (64-bit).
-- **Ambiente de Execução / Compilação:** **.NET Framework 4.5+** (nativo do Windows; utiliza o compilador `csc.exe` disponível em `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319`).
-- **Sem pacotes NuGet:** Depende do .NET Framework e dos componentes desktop do Windows. O brilho exige o BrightTray incluído neste repositório e suporte do monitor a DDC/CI ou WMI.
+## What it does
 
----
+- **Live overview.** The windows on the grid are the real ones, still playing and scrolling, drawn by the Windows compositor.
+- **Search by typing.** No box to click. Accents do not matter.
+- **Monitor brightness**, sent to the monitor itself over DDC/CI.
+- **Volume and sound output**, one click to go from speakers to headphones.
+- **Quiet when it should be.** Corners do nothing while a mouse button is down, while a game holds the pointer, or while Windows asks for permission.
 
-## Como Compilar
+![The overview with five windows, brightness, volume and sound outputs](docs/overview.png)
 
-Abra o PowerShell no diretório raiz do projeto:
+One `.exe`. No .NET, no Electron, no helper process, no installer.
 
-### 1. Compilar o YAHCW
+## Numbers
+
+Measured on a Ryzen 5 5600 with one 1080p 240 Hz monitor, against the C# version this one replaces.
+
+| | Blood | C# / WinForms |
+|---|---:|---:|
+| Private memory, idle after start | **7.6 MB** | 24 to 25 MB |
+| Private memory after 8 openings | **22 MB** | 30 MB |
+| CPU, idle | 0% | 0% |
+| Size | 1.1 MB | **0.12 MB**, plus .NET and a second program for brightness |
+
+From the pointer touching the corner to the overview having the keyboard: **177 ms** median of 8, of which 120 ms is the rest you choose in `dwellMs`. While open it holds about 43 MB. After 40 openings in a row, memory and handles stayed level.
+
+## Use it
+
+Build it (below) and run `YAHCW.exe`. It lives in the tray.
+
+| | |
+|---|---|
+| Upper left or lower right corner, or `Ctrl+Alt+Space` | Open the overview |
+| Type | Search |
+| Arrows, `Tab`, wheel | Move between windows |
+| `Enter` or click | Go to the window |
+| Middle click or `Ctrl+W` | Close the window |
+| Wheel over a slider | Brightness or volume |
+| `Esc` | Clear the search, then leave |
+
+If another program already has the shortcut, YAHCW tries `Ctrl+Shift+Space` and tells you.
+
+The interface is in Portuguese when Windows is, and in English everywhere else.
+
+## Settings
+
+Tray menu, **Edit settings**. The file is `yahcw.config.json` beside the program if there is one there, otherwise in `%LOCALAPPDATA%\YAHCW`. Files from version 1 still work.
+
+| Key | Default | |
+|---|---|---|
+| `corners` | `["TopLeft", "BottomRight"]` | Also `TopRight` and `BottomLeft` |
+| `dwellMs` | `120` | How long the pointer rests before it opens |
+| `triggerSizePx` | `2` | Size of the corner |
+| `rearmDistancePx` | `24` | How far to leave before it can open again |
+| `cooldownMs` | `350` | Pause between two openings |
+| `hotkeyEnabled` | `true` | |
+| `hotkeyModifiers`, `hotkeyKey` | `Ctrl+Alt`, `Space` | |
+| `motionPercent` | `100` | Length of the animations. `0` turns them off |
+| `blockedProcesses` | `[]` | Programs that silence the corners while in front |
+
+## Build
+
+You need [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), LLVM, the Visual Studio C++ Build Tools and PowerShell 7.
+
 ```powershell
-# Compila o executável principal e executa os auto-testes deterministas
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -OutFile "YAHCW.exe" -RunTests
+blood test
+pwsh scripts/build.ps1   # dist\YAHCW.exe
 ```
 
-### 2. Compilar o BrightTray (Assistente de Brilho)
-O código-fonte do companheiro de brilho está localizado em `integrations/brighttray`:
-```powershell
-powershell -ExecutionPolicy Bypass -File .\integrations\brighttray\build.ps1 -OutFile "BrightTray.exe"
-```
+After adding a Windows function, run `sh scripts/symbols.sh`: Blood wants every foreign symbol listed in `package.blood`.
 
-Depois de compilar, inicie o companheiro e o aplicativo:
+## How it works
 
-```powershell
-Start-Process .\integrations\brighttray\BrightTray.exe
-Start-Process .\YAHCW.exe
-```
+| | |
+|---|---|
+| `core/` | Geometry, corners, settings and the grid. No Windows in here, so it is all tested |
+| `win/` | Everything that talks to Windows: DWM, DDC/CI, Core Audio, GDI, tray |
+| `ui/` | A small CPU canvas and the text |
+| `overview.blood` | The screen: animation, painting, search, mouse |
+| `worker.blood` | Slow devices, on their own threads, so they never hold a frame |
 
-O YAHCW continua disponível sem BrightTray; nesse caso, o controle de brilho informa a indisponibilidade. DDC/CI pode precisar ser habilitado no menu físico do monitor.
+The window is prepared while hidden, during the rest in the corner, and then shown in one compositor step. DWM moves the live thumbnails, so the program itself only paints what is around them.
 
----
+## Limits
 
-## Execução e Linha de Comando
+- Tested on Windows 11 with a single monitor at 100% scale. Several monitors, other scales and Windows 10 should work but nobody has checked yet.
+- Changing the sound output uses `IPolicyConfig`, which Microsoft does not document and could change.
+- Brightness needs a monitor with DDC/CI on. Laptop panels usually do not have it.
+- It does not appear over games in exclusive fullscreen.
+- Blood is pre-alpha. This builds with 0.0.22 exactly.
 
-```text
-Uso:
-  YAHCW.exe                      Inicia o utilitário na bandeja do sistema (modo padrão)
-  YAHCW.exe --overview           Abre a visão geral (valida guardas antes da exibição)
-  YAHCW.exe --diagnose           Exibe relatório diagnóstico do ambiente e guardas
-  YAHCW.exe --controls-diagnose  Inspeciona áudio e comunicação com o BrightTray
-  YAHCW.exe --self-test          Executa a bateria com 23 auto-testes deterministas
-  YAHCW.exe --help               Exibe opções de linha de comando
-```
-
----
-
-## Configuração (`yahcw.config.json`)
-
-As configurações podem ser ajustadas no arquivo `yahcw.config.json` no mesmo diretório do executável:
-
-```json
-{
-  "corner": "TopLeft",
-  "dwellMs": 180,
-  "triggerSizePx": 2,
-  "rearmDistancePx": 24,
-  "cooldownMs": 700,
-  "hotkeyEnabled": true,
-  "hotkeyModifiers": "Ctrl+Alt",
-  "hotkeyKey": "Space",
-  "maxThumbnails": 32,
-  "suspendOnGameProcessRunning": false,
-  "checkRunningGamesIntervalMs": 5000,
-  "isPaused": false,
-  "blockedProcesses": []
-}
-```
-
-- `corner`: Canto primário de ativação (`TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`). O canto inferior direito permanece disponível como gatilho secundário unificado.
-- `dwellMs`: Tempo mínimo (em milissegundos) que o cursor deve permanecer no canto para acionar.
-- `triggerSizePx`: Tolerância em pixels a partir do vértice do monitor para considerar o cursor no canto.
-- `rearmDistancePx`: Distância mínima que o cursor deve percorrer para armar novamente o gatilho.
-- `cooldownMs`: Período de proteção contra reativações acidentais consecutivas.
-- `blockedProcesses`: Lista de processos que bloqueiam a ativação quando em primeiro plano.
-- `suspendOnGameProcessRunning`: Se ativado, também bloqueia quando um processo listado está em segundo plano. Desativado por padrão.
-
-Após editar o JSON, saia pela bandeja e abra novamente. O atalho desta versão é fixo em `Ctrl+Alt+Espaço`; os campos de tecla/modificadores são reservados. O limite de prévias por página também é ajustado pela interface para preservar a legibilidade.
-
----
-
-## Limitações Técnicas e Avisos de Compatibilidade
-
-1. **API de Áudio Não Documentada (`IPolicyConfig`):**
-   A troca dinâmica da saída padrão de reprodução utiliza a interface COM não documentada `IPolicyConfig`. A enumeração usa `IMMDeviceEnumerator`, uma API documentada. A interface de troca não possui garantia formal da Microsoft e seu comportamento pode sofrer alterações entre versões ou atualizações do sistema operacional. Aplicativos com saídas de áudio fixadas manualmente em suas próprias configurações podem ignorar a alteração do dispositivo padrão.
-
-2. **Tela Cheia Exclusiva e Anti-Cheat:**
-   O YAHCW opera na camada de composição do Windows (DWM). **Não há garantia de sobreposição em jogos rodando em modo de tela cheia exclusiva (*Exclusive Fullscreen*)** ou em títulos protegidos por sistemas anti-cheat em nível de kernel, que podem impedir que a visão geral apareça acima do conteúdo. O aplicativo não instala hooks globais de mouse/teclado, não injeta entrada e não oferece garantia de compatibilidade com anti-cheats.
-
-3. **Limitações das Guardas de Tela:**
-   `GetClipCursor` identifica confinamento menor que a tela virtual. Um jogo que centraliza o mouse sem usar essa API, ou o confina à tela virtual inteira, pode não ser identificado. Use a lista manual ou pause os cantos nesses casos. Estado de tela cheia e geometria são informativos, não bloqueios automáticos.
-
-4. **Foco e prévias:**
-   O Windows pode negar foco automático; a visão geral permanece clicável para aquisição de foco. Janelas minimizadas ou conteúdo protegido podem exibir ícone/título em vez de prévia ao vivo. Não há promessa de consumo zero: existem timers, memória do runtime e trabalho do compositor/GPU.
-
----
-
-## Testes e Qualidade
-
-O projeto acompanha suites completas de validação:
-
-- **Auto-testes:** Execute `.\YAHCW.exe --self-test` para rodar 23 testes deterministas de lógica, detecção geométrica, resiliência a configurações corrompidas e guardas de segurança.
-- **Testes de Integração:** Execute `.\tests\run.ps1` para validar a interface visual, ciclo de foco, gerenciamento de handles GDI/USER e promoções nativas de ordem Z. Os testes usam alvos simulados e **não realizam gravações no hardware nem alteram as saídas reais de som**.
-
-Mais detalhes sobre a arquitetura de testes podem ser encontrados em [`docs/test-notes.md`](docs/test-notes.md).
+The C# version is [in the history](https://github.com/arthurMPBBY/YAHCW/tree/8d9c74a). Code adapted from [vein](https://github.com/p-otero/vein) is credited in [THIRD_PARTY.md](THIRD_PARTY.md).

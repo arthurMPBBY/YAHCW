@@ -1,0 +1,833 @@
+/// The overview: the open windows fly from where they are to a place where all can be seen.
+///
+/// The windows are not pictures. The compositor of Windows draws them live wherever this program
+/// says, so flying costs the program almost nothing. Everything else is painted once, under them.
+namespace yahcw
+
+const DESKTOP: u64 = 0u64
+
+/// Something the compositor draws for us, that can move and fade.
+pub struct Flyer {
+    thumb: u64 = 0u64
+    /// The part of the source that is seen: it leaves out the invisible border of the windows.
+    part: Box4 = NOWHERE
+    from: Rect
+    to: Rect
+    from_alpha: f32 = 1.0
+    to_alpha: f32 = 1.0
+    start: f64 = 0.0
+    time: f32 = 0.0
+}
+
+pub fn Flyer.at(f: Flyer, now: f64) -> Rect { f.from.towards(f.to, glide(progress((now - f.start).to_f32(), f.time))) }
+pub fn Flyer.alpha(f: Flyer, now: f64) -> f32 { mix(f.from_alpha, f.to_alpha, smooth(progress((now - f.start).to_f32(), f.time))) }
+pub fn Flyer.is_moving(f: Flyer, now: f64) -> bool { now < f.start + f.time.to_f64() }
+
+/// Go somewhere else from wherever it is now, even in the middle of a flight.
+pub fn Flyer.send(mut f: Flyer, to: Rect, alpha: f32, now: f64, time: f32) {
+    f.from = f.at(now)
+    f.from_alpha = f.alpha(now)
+    f.to = to
+    f.to_alpha = alpha
+    f.start = now
+    f.time = time
+}
+
+pub struct Tile {
+    w: Open
+    f: Flyer
+    /// Where it is on the screen, seen from the overview.
+    home: Rect
+    /// Its place in the grid, and whether the search lets it be there.
+    place: Rect
+    shown: bool = true
+}
+
+/// What the pointer is on.
+@derive(Copy, Eq) pub enum Spot { Nothing, Window(u64), Shut(u64), Search, Lamp(u64), Sound, Mute, Play(u64) }
+
+@derive(Copy, Eq) pub enum Stage { Gone, Ready, Here, Leaving }
+
+/// A bar that is dragged. The device is slow, so it only gets a new order when the last one is done.
+@derive(Copy) pub struct Level { value: f32 = 0.0, sent: f32 = -1.0, busy: bool = false }
+
+pub struct Overview {
+    window: u64
+    stage: Stage = .Gone
+    screen: u64 = 0u64
+    area: Box4 = NOWHERE
+    scale: f32 = 1.0
+    tiles: Vec<Tile> = []
+    desktop: Flyer = Flyer { from: rect(0.0, 0.0, 1.0, 1.0), to: rect(0.0, 0.0, 1.0, 1.0) }
+    /// The background alone, and with everything on it.
+    base: Canvas = Canvas {}
+    full: Canvas = Canvas {}
+    ink: Ink = Ink {}
+    soft: Vec<[f32; 3]> = []
+    icons: Map<str, Option<Picture>> = Map.new()
+    asked: Set<str> = Set.new()
+    query: str = ""
+    picked: u64 = 0u64
+    hover: Spot = .Nothing
+    drag: Spot = .Nothing
+    pressed: Spot = .Nothing
+    /// When the grid and the bars began to appear, and how long they take.
+    grid_since: f64 = 0.0
+    grid_time: f32 = 0.0
+    bars_since: f64 = 0.0
+    bars_time: f32 = 0.0
+    /// Parts of `full` to paint again, and parts of the window to update.
+    stale: Box4 = NOWHERE
+    before: u64 = 0u64
+    lamps: Vec<Lamp> = []
+    lights: Vec<Level> = []
+    volume: Volume = NO_VOLUME
+    sound: Level = Level {}
+    muting: bool = false
+    outputs: Vec<Output> = []
+    note: str = ""
+    note_until: f64 = 0.0
+    motion: f32 = 1.0
+    accent: u32 = 0xFF60A5FAu32
+    /// Whether Windows speaks Portuguese.
+    pt: bool = true
+    minute: u16 = 99u16
+    checked: f64 = 0.0
+    asked_at: f64 = 0.0
+    /// Times of the last opening, for `--measure`.
+    prepared_in: f64 = 0.0
+    frames: u64 = 0u64
+    slowest: f64 = 0.0
+}
+
+// ---- Sizes ----
+
+const SEARCH_W: f32 = 420.0
+const DOCK_H: f32 = 68.0
+const CAPTION: f32 = 42.0
+
+fn Overview.wide(o: Overview) -> f32 { o.area.w().to_f32() }
+fn Overview.high(o: Overview) -> f32 { o.area.h().to_f32() }
+
+fn Overview.search_box(o: Overview) -> Rect { let s = o.scale; let w = std.f32.min(SEARCH_W * s, o.wide() * 0.5); rect((o.wide() - w) * 0.5, 34.0 * s, w, 46.0 * s) }
+
+fn Overview.room(o: Overview) -> Room {
+    let s = o.scale
+    let top = 108.0 * s
+    Room { area: rect(56.0 * s, top, o.wide() - 112.0 * s, o.high() - top - (DOCK_H + 56.0) * s), gap: 36.0 * s, caption: CAPTION * s }
+}
+
+/// The rows of pixels of the grid. Above and below are the bars, which come and go on their own.
+fn Overview.grid_rows(o: Overview) -> (i32, i32) { ((96.0 * o.scale).to_i32(), (o.high() - (DOCK_H + 40.0) * o.scale).to_i32()) }
+
+/// What is in the dock, from left to right.
+@derive(Copy) pub struct Piece { spot: Spot, box: Rect }
+
+fn Overview.pieces(o: Overview) -> (Rect, Vec<Piece>) {
+    let s = o.scale
+    let out: Vec<Piece> = []
+    let y = o.high() - (DOCK_H + 26.0) * s
+    let slider = 206.0 * s
+    let sliders = o.lamps.len().to_f32() + if o.volume.known { 1.0 } else { 0.0 }
+    let n = std.num.min(o.outputs.len(), 6u64)
+    let free = o.wide() - 96.0 * s - sliders * slider - 48.0 * s
+    let chip = if n == 0u64 { 0.0 } else { std.f32.clamp(free / n.to_f32() - 8.0 * s, 44.0 * s, 178.0 * s) }
+    let total = sliders * slider + n.to_f32() * (chip + 8.0 * s) + 28.0 * s
+    if sliders == 0.0 && n == 0u64 { return (rect(o.wide() * 0.5, y, 0.0, 0.0), out) }
+    let dock = rect((o.wide() - total) * 0.5, y, total, DOCK_H * s)
+    let x = dock.x + 14.0 * s
+    for i in 0u64..o.lamps.len() { out.push(Piece { spot: .Lamp(i), box: rect(x, y, slider, dock.h) }); x += slider }
+    if o.volume.known {
+        out.push(Piece { spot: .Mute, box: rect(x, y + 14.0 * s, 40.0 * s, 40.0 * s) })
+        out.push(Piece { spot: .Sound, box: rect(x, y, slider, dock.h) })
+        x += slider
+    }
+    x += 4.0 * s
+    for i in 0u64..n { out.push(Piece { spot: .Play(i), box: rect(x, y + 13.0 * s, chip, dock.h - 26.0 * s) }); x += chip + 8.0 * s }
+    (dock, out)
+}
+
+/// The line that is filled, inside the box of a slider.
+fn Overview.track(o: Overview, box: Rect) -> Rect { let s = o.scale; rect(box.x + 46.0 * s, box.y + box.h * 0.5 - 3.0 * s, box.w - 106.0 * s, 6.0 * s) }
+
+fn Overview.shut_box(o: Overview, i: u64) -> Rect {
+    let p = o.tiles[i].place
+    let s = o.scale
+    rect(p.right() - 28.0 * s, p.bottom() + 9.0 * s, 28.0 * s, 28.0 * s)
+}
+
+fn Overview.spot_at(o: Overview, x: f32, y: f32) -> Spot {
+    let (_, pieces) = o.pieces()
+    for p in pieces { if p.box.has(x, y) { return p.spot } }
+    if o.search_box().has(x, y) { return .Search }
+    for i in 0u64..o.tiles.len() {
+        if !o.tiles[i].shown { continue }
+        let p = o.tiles[i].place
+        if o.shut_box(i).has(x, y) { return .Shut(i) }
+        if rect(p.x, p.y, p.w, p.h + CAPTION * o.scale).has(x, y) { return .Window(i) }
+    }
+    .Nothing
+}
+
+// ---- The compositor ----
+
+fn Overview.show_flyer(o: Overview, f: Flyer, now: f64) needs { Win } {
+    if f.thumb == 0u64 { return }
+    let z = f.at(now).pixels()
+    let a = std.f32.clamp(f.alpha(now), 0.0, 1.0)
+    let has_part = !f.part.is_empty()
+    // Flags, the two boxes, and then opacity (one byte), visible and client area only. Windows packs
+    // this structure without gaps, so "visible" starts in the byte after the opacity.
+    let opacity = (a * 255.0 + 0.5).to_i32()
+    let what: [i32; 12] = [if has_part { 0xFi32 } else { 0xDi32 }, z.l, z.t, z.r, z.b, f.part.l, f.part.t, f.part.r, f.part.b, opacity | (if opacity > 0i32 { 256i32 } else { 0i32 }), 0i32, 0i32]
+    let _ = Win.thumb_set(f.thumb, what)
+}
+
+fn Overview.attach(o: Overview, h: u64) -> u64 needs { Win } {
+    let id: [u64; 1] = [0u64]
+    if Win.thumb(o.window, h, mut id) != 0i32 { 0u64 } else { id[0] }
+}
+
+/// The compositor counts from the corner of the window with its invisible border.
+fn visible_part(w: Open, thumb: u64) -> Box4 needs { Win } {
+    let r: [i32; 4] = [0i32; 4]
+    let size: [i32; 2] = [0i32, 0i32]
+    if thumb == 0u64 || Win.bounds(w.h, mut r) == 0i32 || Win.thumb_size(thumb, mut size) != 0i32 { return NOWHERE }
+    // Only when the source has that border: some windows have none.
+    if size[0] != r[2] - r[0] || size[1] != r[3] - r[1] { return NOWHERE }
+    let z = w.seen.moved(0i32 - r[0], 0i32 - r[1])
+    if z.l <= 0i32 && z.t <= 0i32 && z.r >= size[0] && z.b >= size[1] { return NOWHERE }
+    // A maximised window hangs a few pixels out of the screen.
+    Box4 { l: std.num.max(z.l, 0i32), t: std.num.max(z.t, 0i32), r: std.num.min(z.r, size[0]), b: std.num.min(z.b, size[1]) }
+}
+
+fn Overview.drop_thumbs(mut o: Overview) needs { Win } {
+    for i in 0u64..o.tiles.len() { if o.tiles[i].f.thumb != 0u64 { let _ = Win.thumb_drop(o.tiles[i].f.thumb); o.tiles[i].f.thumb = 0u64 } }
+    if o.desktop.thumb != 0u64 { let _ = Win.thumb_drop(o.desktop.thumb); o.desktop.thumb = 0u64 }
+}
+
+// ---- Opening ----
+
+fn Overview.time(o: Overview, ms: f32) -> f32 { ms * o.motion }
+
+/// Everything that can be done before it is seen. It runs while the pointer still waits.
+pub fn Overview.prepare(mut o: Overview, screen: u64, area: Box4, k: Lanes) needs { Win, Mem, Gdip, std.tasks.Tasks } {
+    if o.stage != .Gone { return }
+    let began = now_ms()
+    o.stage = .Ready
+    o.before = Win.foreground()
+    o.screen = screen
+    o.area = area
+    o.query = ""
+    o.hover = .Nothing
+    o.pressed = .Nothing
+    o.drag = .Nothing
+    o.asked_at = began
+    let _ = k.jobs.try_send(.Look(screen))
+    let _ = Win.place(o.window, -1i64, area.l, area.t, area.w(), area.h(), 0x10u32)
+    cloak(o.window, true)
+    let _ = Win.show(o.window, 8i32)
+    o.scale = std.num.max(Win.dpi(o.window), 96u32).to_f32() / 96.0
+    // On a small screen everything is a little smaller, so it still fits.
+    o.scale = std.f32.min(o.scale, std.f32.max(o.high() / 760.0, 0.6))
+    o.ink.open()
+    if o.soft.len() == 0u64 { o.soft = soft_wallpaper(o.wide() / o.high()) }
+    if o.base.w != area.w() || o.base.h != area.h() { o.base = Canvas.new(area.w(), area.h()); o.full = Canvas.new(area.w(), area.h()) }
+    spread(mut o.base, o.soft.view_of())
+    let whole = rect(0.0, 0.0, o.wide(), o.high())
+    // The first one is the lowest.
+    let progman = Win.find(wide("Progman").view_of(), 0u64)
+    o.desktop = Flyer { thumb: if progman != 0u64 { o.attach(progman) } else { 0u64 }, part: o.desktop_part(progman), from: whole, to: whole }
+    o.tiles = []
+    for w in move open_windows([], 48u64) { o.tiles.push(o.tile_for(move w)) }
+    let i = o.tiles.len()
+    while i > 0u64 { i -= 1u64; o.join(i) }
+    o.ask_icons(k)
+    // Like Alt+Tab, Enter goes to the window before this one.
+    o.picked = if o.tiles.len() > 1u64 && o.tiles[0u64].w.h == o.before { 1u64 } else { 0u64 }
+    o.settle(began, 0.0)
+    o.paint(o.full.all())
+    o.prepared_in = now_ms() - began
+}
+
+/// The desktop is one window as large as all the screens.
+fn Overview.desktop_part(o: Overview, progman: u64) -> Box4 needs { Win } {
+    let r: [i32; 4] = [0i32; 4]
+    if progman == 0u64 || Win.bounds(progman, mut r) == 0i32 { return NOWHERE }
+    o.area.moved(0i32 - r[0], 0i32 - r[1])
+}
+
+fn Overview.tile_for(o: Overview, move w: Open) -> Tile {
+    let home = w.seen.moved(0i32 - o.area.l, 0i32 - o.area.t).rect()
+    Tile { f: Flyer { from: home, to: home }, home, place: home, w }
+}
+
+fn Overview.join(mut o: Overview, i: u64) needs { Win } {
+    if o.tiles[i].w.minimised { return }
+    let t = o.attach(o.tiles[i].w.h)
+    o.tiles[i].f.thumb = t
+    o.tiles[i].f.part = visible_part(o.tiles[i].w, t)
+}
+
+fn Overview.ask_icons(mut o: Overview, k: Lanes) {
+    for t in o.tiles {
+        let key = icon_key(t.w)
+        if o.asked.contains(key) { continue }
+        let _ = o.asked.insert(key.clone())
+        let _ = k.icons.try_send(IconJob { path: t.w.path.clone(), h: t.w.h, key })
+    }
+}
+
+fn icon_key(w: Open) -> str { if w.path.len() == 0u64 || w.path.lower().ends_with("applicationframehost.exe") { "#${w.h}" } else { w.path.clone() } }
+
+/// Decide who is in the grid and where, and send everybody there.
+fn Overview.settle(mut o: Overview, now: f64, time: f32) {
+    let sizes: Vec<(f32, f32)> = []
+    let who: Vec<u64> = []
+    let s = o.scale
+    for i in 0u64..o.tiles.len() {
+        o.tiles[i].shown = matches(o.tiles[i].w.about, o.query)
+        if !o.tiles[i].shown { continue }
+        sizes.push(if o.tiles[i].w.minimised { (520.0 * s, 330.0 * s) } else { (o.tiles[i].home.w, o.tiles[i].home.h) })
+        who.push(i)
+    }
+    let places = arrange(sizes, o.room())
+    for n in 0u64..who.len() {
+        let i = who[n]
+        o.tiles[i].place = places[n]
+        o.tiles[i].f.send(places[n], 1.0, now, time)
+    }
+    for i in 0u64..o.tiles.len() {
+        if o.tiles[i].shown { continue }
+        let at = o.tiles[i].f.at(now)
+        o.tiles[i].f.send(at.grown(0.0 - at.w * 0.04), 0.0, now, time * 0.6)
+    }
+    if o.picked >= o.tiles.len() || !o.tiles[o.picked].shown { o.picked = if who.len() > 0u64 { who[0u64] } else { 0u64 } }
+}
+
+/// Show it. Everything is ready, so this is one step of the compositor.
+pub fn Overview.open(mut o: Overview, motion: f32) needs { Win, Mem } {
+    if o.stage != .Ready { return }
+    o.stage = .Here
+    o.motion = motion
+    o.frames = 0u64
+    o.slowest = 0.0
+    let whole = rect(0.0, 0.0, o.wide(), o.high())
+    // Start exactly as the screen is now: the desktop, and every window in its place.
+    for i in 0u64..o.tiles.len() {
+        let home = o.tiles[i].home
+        o.tiles[i].f.from = home
+        o.tiles[i].f.to = home
+        o.tiles[i].f.time = 0.0
+    }
+    o.desktop.from = whole
+    o.desktop.to = whole
+    let t = now_ms()
+    o.show_flyer(o.desktop, t)
+    for f in o.tiles { o.show_flyer(f.f, t) }
+    present(o.window, o.base, o.full, o.full.all(), 0.0)
+    let _ = Win.compose()
+    cloak(o.window, false)
+    let _ = take_focus(o.window)
+    let now = now_ms()
+    o.settle(now, o.time(300.0))
+    o.desktop.send(whole, 0.0, now, o.time(220.0))
+    o.bars_since = now + o.time(40.0).to_f64()
+    o.bars_time = o.time(200.0)
+    o.grid_since = now + o.time(130.0).to_f64()
+    o.grid_time = o.time(170.0)
+    o.checked = now
+}
+
+/// It was made ready, but the pointer went away.
+pub fn Overview.forget(mut o: Overview) needs { Win } { if o.stage == .Ready { o.clean() } }
+
+fn Overview.clean(mut o: Overview) needs { Win } {
+    cloak(o.window, true)
+    let _ = Win.show(o.window, 0i32)
+    o.drop_thumbs()
+    o.stage = .Gone
+    o.tiles = []
+    o.base = Canvas {}
+    o.full = Canvas {}
+    o.ink.close()
+    // What is left in memory is small and rarely used, so Windows can have the rest.
+    let _ = Win.trim(-1i64, 0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64)
+}
+
+// ---- Closing ----
+
+/// Fly back. `to` is the window to go to, or nothing to leave everything as it was.
+pub fn Overview.leave(mut o: Overview, to: Option<u64>) needs { Win } {
+    if o.stage != .Here { return }
+    o.stage = .Leaving
+    if o.drag != .Nothing { let _ = Win.release_capture(); o.drag = .Nothing }
+    let now = now_ms()
+    let time = o.time(210.0)
+    match to {
+        .Some(i) => {
+            let h = o.tiles[i].w.h
+            if o.tiles[i].w.minimised { let _ = Win.show_async(h, 9i32) }
+            // It takes the keyboard now: what is typed during the flight already arrives.
+            let _ = Win.set_foreground(h)
+            // The last one that joins is the highest, so it lands on top of the others.
+            if o.tiles[i].f.thumb != 0u64 {
+                let old = o.tiles[i].f.thumb
+                o.tiles[i].f.thumb = o.attach(h)
+                o.show_flyer(o.tiles[i].f, now)
+                let _ = Win.thumb_drop(old)
+            }
+        }
+        .None => { if Win.foreground() == o.window && o.before != 0u64 { let _ = Win.set_foreground(o.before) } }
+    }
+    for i in 0u64..o.tiles.len() {
+        let home = o.tiles[i].home
+        o.tiles[i].f.send(home, if o.tiles[i].w.minimised { 0.0 } else { 1.0 }, now, time)
+    }
+    let whole = rect(0.0, 0.0, o.wide(), o.high())
+    o.desktop.send(whole, 1.0, now, time * 0.8)
+}
+
+// ---- Every frame ----
+
+fn Overview.is_flying(o: Overview, now: f64) -> bool {
+    if o.desktop.is_moving(now) { return true }
+    for t in o.tiles { if t.f.is_moving(now) { return true } }
+    false
+}
+
+fn Overview.grid_fade(o: Overview, now: f64) -> f32 { smooth(progress((now - o.grid_since).to_f32(), o.grid_time)) }
+fn Overview.bars_fade(o: Overview, now: f64) -> f32 { smooth(progress((now - o.bars_since).to_f32(), o.bars_time)) }
+
+/// One frame. Returns whether another one is wanted right away.
+pub fn Overview.step(mut o: Overview) -> bool needs { Win, Mem } {
+    if o.stage == .Gone || o.stage == .Ready { return false }
+    let now = now_ms()
+    let flying = o.is_flying(now)
+    if o.stage == .Leaving && !flying { let _ = Win.compose(); o.clean(); return false }
+    o.show_flyer(o.desktop, now)
+    for t in o.tiles { if t.f.is_moving(now - 40.0) { o.show_flyer(t.f, now) } }
+    let fading = o.stage == .Here && (now < o.grid_since + o.grid_time.to_f64() || now < o.bars_since + o.bars_time.to_f64())
+    if o.stage == .Here {
+        let changed = o.stale
+        if !changed.is_empty() { o.stale = NOWHERE; o.paint(changed) }
+        if fading { o.show_fade(now) } else if !changed.is_empty() { o.show_part(changed, 1.0, 1.0) }
+        if !fading && o.grid_time > 0.0 { o.grid_time = 0.0; o.bars_time = 0.0; o.show_part(o.full.all(), 1.0, 1.0) }
+    }
+    if flying || fading {
+        o.frames += 1u64
+        let spent = now_ms() - now
+        if spent > o.slowest { o.slowest = spent }
+        let _ = Win.compose()
+    }
+    flying || fading || !o.stale.is_empty()
+}
+
+fn Overview.show_fade(o: Overview, now: f64) needs { Win } { o.show_part(o.full.all(), o.grid_fade(now), o.bars_fade(now)) }
+
+fn Overview.show_part(o: Overview, z: Box4, grid: f32, bars: f32) needs { Win } {
+    let (top, bottom) = o.grid_rows()
+    present(o.window, o.base, o.full, Box4 { b: std.num.min(z.b, top), ..z }, bars)
+    present(o.window, o.base, o.full, Box4 { t: std.num.max(z.t, top), b: std.num.min(z.b, bottom), ..z }, grid)
+    present(o.window, o.base, o.full, Box4 { t: std.num.max(z.t, bottom), ..z }, bars)
+}
+
+fn Overview.touch(mut o: Overview, r: Rect) { o.stale = o.stale.joined(r.grown(2.0).pixels()) }
+fn Overview.touch_tile(mut o: Overview, i: u64) { if i < o.tiles.len() { let p = o.tiles[i].place; let s = o.scale; o.touch(rect(p.x - 14.0 * s, p.y - 14.0 * s, p.w + 28.0 * s, p.h + (CAPTION + 18.0) * s)) } }
+/// Down to the edge of the screen, with the shadow of the dock.
+fn Overview.touch_dock(mut o: Overview) { let (_, y) = o.grid_rows(); o.touch(rect(0.0, y.to_f32(), o.wide(), o.high() - y.to_f32())) }
+fn Overview.touch_search(mut o: Overview) { let b = o.search_box(); o.touch(rect(0.0, 0.0, o.wide(), b.bottom() + 8.0)) }
+
+// ---- Painting ----
+
+fn Overview.paint(mut o: Overview, part: Box4) needs { Win, Mem } {
+    let all = o.full.all()
+    o.full.clip = Box4 { l: std.num.max(part.l, all.l), t: std.num.max(part.t, all.t), r: std.num.min(part.r, all.r), b: std.num.min(part.b, all.b) }
+    o.full.restore(o.base, o.full.clip)
+    let shown: u64 = 0u64
+    for i in 0u64..o.tiles.len() { if o.tiles[i].shown { shown += 1u64; o.paint_shadow(i) } }
+    for i in 0u64..o.tiles.len() { if o.tiles[i].shown { o.paint_tile(i) } }
+    if shown == 0u64 {
+        let s = o.scale
+        let y = o.high() * 0.45
+        o.ink.centre(mut o.full, if o.query.len() > 0u64 { say(o.pt, "Nada com “${o.query}”", "Nothing with “${o.query}”") } else { say(o.pt, "Nenhuma janela aberta", "No open windows") }, strong(22.0 * s), o.wide() * 0.5, y, o.wide() * 0.7, white(0.92))
+        o.ink.centre(mut o.full, if o.query.len() > 0u64 { say(o.pt, "Esc limpa a busca", "Esc clears the search") } else { say(o.pt, "Esc volta para a área de trabalho", "Esc goes back to the desktop") }, regular(14.0 * s), o.wide() * 0.5, y + 34.0 * s, o.wide() * 0.7, white(0.55))
+    }
+    o.paint_top(shown)
+    o.paint_dock()
+}
+
+fn Overview.paint_shadow(mut o: Overview, i: u64) {
+    let p = o.tiles[i].place
+    let s = o.scale
+    let near = p.grown(60.0 * s).pixels()
+    if near.r < o.full.clip.l || near.l > o.full.clip.r || near.b < o.full.clip.t || near.t > o.full.clip.b { return }
+    o.full.shadow(p, 14.0 * s, 26.0 * s, 0.46, p.grown(-1.0).pixels())
+}
+
+fn Overview.paint_tile(mut o: Overview, i: u64) needs { Win, Mem } {
+    let p = o.tiles[i].place
+    let s = o.scale
+    let near = p.grown((CAPTION + 14.0) * s).pixels()
+    if near.r < o.full.clip.l || near.l > o.full.clip.r || near.b < o.full.clip.t || near.t > o.full.clip.b { return }
+    let over = o.hover == .Window(i) || o.hover == .Shut(i)
+    let chosen = o.picked == i
+    if chosen { o.full.round(p.grown(6.0 * s), 12.0 * s, NONE, o.accent, 3.0 * s) } else if over { o.full.round(p.grown(5.0 * s), 11.0 * s, NONE, white(0.45), 2.0 * s) }
+    let key = icon_key(o.tiles[i].w)
+    if o.tiles[i].f.thumb == 0u64 {
+        o.full.round(p, 9.0 * s, white(if over { 0.13 } else { 0.08 }), white(0.10), std.f32.max(1.0, s))
+        let size = std.f32.min(64.0 * s, p.h * 0.4)
+        let box = rect(p.x + (p.w - size) * 0.5, p.y + (p.h - size) * 0.5 - 8.0 * s, size, size).pixels()
+        if o.icons.get_view(key) is .Some(pic) { if pic is .Some(q) { o.full.picture(q, box, 0.95) } }
+        if o.tiles[i].w.minimised { o.ink.centre(mut o.full, say(o.pt, "Minimizada", "Minimised"), regular(12.0 * s), p.x + p.w * 0.5, box.b.to_f32() + 18.0 * s, p.w, white(0.5)) }
+    }
+    // The caption: icon and title, centred under the window.
+    let icon = 20.0 * s
+    let gap = 8.0 * s
+    let side = if over { 34.0 * s } else { 0.0 }
+    let room = std.f32.max(p.w - icon - gap - side * 2.0, 30.0 * s)
+    let style = strong(13.5 * s)
+    let (tw, _) = o.ink.measure(o.tiles[i].w.title, style, room)
+    let whole = icon + gap + tw.to_f32()
+    let x = p.x + (p.w - whole) * 0.5
+    let y = p.bottom() + 23.0 * s
+    if o.icons.get_view(key) is .Some(pic) { if pic is .Some(q) { o.full.picture(q, rect(x, y - icon * 0.5, icon, icon).pixels(), 1.0) } }
+    let _ = o.ink.write(mut o.full, o.tiles[i].w.title, style, x + icon + gap, y, room, white(if over || chosen { 1.0 } else { 0.86 }))
+    if over {
+        let b = o.shut_box(i)
+        let hot = o.hover == .Shut(i)
+        o.full.round(b, b.h * 0.5, if hot { 0xFFE5484Du32 } else { white(0.14) }, NONE, 0.0)
+        o.ink.centre(mut o.full, "\u{E8BB}", symbol(10.0 * s), b.x + b.w * 0.5, b.y + b.h * 0.5, b.w, white(0.95))
+    }
+}
+
+const NONE: u32 = 0u32
+const DAYS: [str; 7] = ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"]
+const MONTHS: [str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"]
+
+const DAYS_EN: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTHS_EN: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+fn date_text(pt: bool, day: u64, date: u16, month: u64) -> str {
+    let d = day % 7u64
+    let m = (month + 11u64) % 12u64
+    if pt { "${DAYS[d]}, $date de ${MONTHS[m]}" } else { "${DAYS_EN[d]}, ${MONTHS_EN[m]} $date" }
+}
+
+test "overview: the date in both languages" {
+    assert date_text(true, 4u64, 24u16, 12u64) == "quinta, 24 de dezembro" && date_text(false, 4u64, 24u16, 12u64) == "Thursday, December 24"
+}
+
+fn two(n: u16) -> str { if n < 10u16 { "0$n" } else { "$n" } }
+
+fn Overview.paint_top(mut o: Overview, shown: u64) needs { Win, Mem } {
+    let (top, _) = o.grid_rows()
+    if o.full.clip.t >= top { return }
+    let s = o.scale
+    let t: [u16; 8] = [0u16; 8]
+    Win.local_time(mut t)
+    o.minute = t[5]
+    let b = o.search_box()
+    let mid = b.y + b.h * 0.5
+    if o.wide() > 900.0 * s {
+        let w = o.ink.write(mut o.full, "${two(t[4])}:${two(t[5])}", strong(30.0 * s), 56.0 * s, mid - 1.0 * s, 200.0 * s, white(0.95))
+        let _ = o.ink.write(mut o.full, date_text(o.pt, t[2].to_u64(), t[3], t[1].to_u64()), regular(14.0 * s), 56.0 * s + w + 10.0 * s, mid + 4.0 * s, 300.0 * s, white(0.62))
+        let noisy = o.note.len() > 0u64
+        let say = if noisy { o.note.clone() } else if shown == 1u64 { say(o.pt, "1 janela", "1 window") } else { say(o.pt, "$shown janelas", "$shown windows") }
+        let (cw, _) = o.ink.measure(say, regular(14.0 * s), 360.0 * s)
+        let _ = o.ink.write(mut o.full, say, regular(14.0 * s), o.wide() - 56.0 * s - cw.to_f32(), mid, 360.0 * s, if noisy { 0xFFFFB4A9u32 } else { white(0.62) })
+    }
+    let busy = o.query.len() > 0u64
+    o.full.round(b, b.h * 0.5, white(if busy || o.hover == .Search { 0.15 } else { 0.10 }), white(if busy { 0.30 } else { 0.13 }), std.f32.max(1.0, s))
+    o.ink.centre(mut o.full, "\u{E721}", symbol(15.0 * s), b.x + 25.0 * s, mid + 1.0 * s, 40.0 * s, white(0.75))
+    let x = b.x + 46.0 * s
+    if busy {
+        let w = o.ink.write(mut o.full, o.query, regular(16.0 * s), x, mid, b.w - 80.0 * s, white(1.0))
+        o.full.round(rect(x + std.f32.min(w - 1.0 * s, b.w - 80.0 * s), mid - 10.0 * s, 2.0 * s, 20.0 * s), 1.0 * s, o.accent, NONE, 0.0)
+    } else { let _ = o.ink.write(mut o.full, say(o.pt, "Digite para buscar", "Type to search"), regular(16.0 * s), x, mid, b.w - 80.0 * s, white(0.55)) }
+}
+
+fn Overview.paint_slider(mut o: Overview, box: Rect, glyph: str, value: f32, hot: bool, quiet: bool) needs { Win, Mem } {
+    let s = o.scale
+    let mid = box.y + box.h * 0.5
+    o.ink.centre(mut o.full, glyph, symbol(18.0 * s), box.x + 22.0 * s, mid + 1.0 * s, 40.0 * s, white(if quiet { 0.5 } else { 0.92 }))
+    let t = o.track(box)
+    let v = std.f32.clamp(value, 0.0, 1.0)
+    o.full.round(t, t.h * 0.5, white(0.18), NONE, 0.0)
+    if v > 0.0 { o.full.round(rect(t.x, t.y, std.f32.max(t.w * v, t.h), t.h), t.h * 0.5, if quiet { white(0.4) } else { o.accent }, NONE, 0.0) }
+    let r = (if hot { 9.0 } else { 7.5 }) * s
+    let kx = t.x + t.w * v
+    o.full.shadow(rect(kx - r, mid - r, r * 2.0, r * 2.0), 1.5 * s, 4.0 * s, 0.35, NOWHERE)
+    o.full.round(rect(kx - r, mid - r, r * 2.0, r * 2.0), r, 0xFFFFFFFFu32, NONE, 0.0)
+    let _ = o.ink.write(mut o.full, "${(v * 100.0 + 0.5).to_i32()}%", regular(12.5 * s), t.right() + 16.0 * s, mid, 44.0 * s, white(0.7))
+}
+
+fn output_glyph(name: str) -> str {
+    let n = plain(name)
+    if n.contains("fone") || n.contains("head") || n.contains("ear") || n.contains("airpods") { "\u{E7F6}" }
+    else if n.contains("hdmi") || n.contains("display") || n.contains("definition") || n.contains("tv") || n.contains("monitor") { "\u{E7F4}" }
+    else { "\u{E7F5}" }
+}
+
+fn Overview.paint_dock(mut o: Overview) needs { Win, Mem } {
+    let (_, bottom) = o.grid_rows()
+    if o.full.clip.b <= bottom { return }
+    let (dock, pieces) = o.pieces()
+    if pieces.len() == 0u64 { return }
+    let s = o.scale
+    o.full.shadow(dock, 8.0 * s, 20.0 * s, 0.30, NOWHERE)
+    o.full.round(dock, 22.0 * s, white(0.10), white(0.13), std.f32.max(1.0, s))
+    for p in pieces {
+        let hot = o.hover == p.spot || o.drag == p.spot
+        match p.spot {
+            .Lamp(i) => o.paint_slider(p.box, "\u{E706}", o.lights[i].value, hot, false)
+            .Sound => {
+                let quiet = o.volume.muted || o.sound.value <= 0.0
+                o.paint_slider(p.box, if quiet { "\u{E74F}" } else if o.sound.value < 0.34 { "\u{E993}" } else if o.sound.value < 0.67 { "\u{E994}" } else { "\u{E995}" }, o.sound.value, hot, quiet)
+            }
+            .Mute => { if hot { o.full.round(p.box, p.box.h * 0.5, white(0.10), NONE, 0.0) } }
+            .Play(i) => {
+                let on = o.outputs[i].on
+                o.full.round(p.box, p.box.h * 0.5, if on { white(0.94) } else { white(if hot { 0.20 } else { 0.09 }) }, NONE, 0.0)
+                let ink = if on { 0xFF15171Cu32 } else { white(0.88) }
+                let mid = p.box.y + p.box.h * 0.5
+                if p.box.w < 80.0 * s { o.ink.centre(mut o.full, output_glyph(o.outputs[i].name), symbol(16.0 * s), p.box.x + p.box.w * 0.5, mid + 1.0 * s, p.box.w, ink) } else {
+                    o.ink.centre(mut o.full, output_glyph(o.outputs[i].name), symbol(15.0 * s), p.box.x + 21.0 * s, mid + 1.0 * s, 30.0 * s, ink)
+                    let _ = o.ink.write(mut o.full, o.outputs[i].name, strong(12.5 * s), p.box.x + 37.0 * s, mid, p.box.w - 50.0 * s, ink)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- What the person does ----
+
+/// The grid changed: fly to the new places and let the captions appear again.
+fn Overview.reflow(mut o: Overview) {
+    let now = now_ms_of(o)
+    o.settle(now, o.time(230.0))
+    o.grid_since = now + o.time(90.0).to_f64()
+    o.grid_time = std.f32.max(o.time(150.0), 1.0)
+    o.hover = .Nothing
+    o.stale = o.full.all()
+}
+
+/// The time of the last look at the clock, kept so that `reflow` does not need Windows.
+fn now_ms_of(o: Overview) -> f64 { o.checked }
+
+pub fn Overview.search(mut o: Overview, move text: str) needs { Win } {
+    if o.stage != .Here { return }
+    o.query = move text
+    o.checked = now_ms()
+    o.reflow()
+}
+
+pub fn Overview.pick(mut o: Overview, i: u64) {
+    if i == o.picked || i >= o.tiles.len() { return }
+    o.touch_tile(o.picked)
+    o.picked = i
+    o.touch_tile(i)
+}
+
+pub fn Overview.walk(mut o: Overview, dx: i32, dy: i32) {
+    let places: Vec<Rect> = []
+    let who: Vec<u64> = []
+    let at: u64 = 0u64
+    for i in 0u64..o.tiles.len() { if o.tiles[i].shown { if i == o.picked { at = who.len() }; who.push(i); places.push(o.tiles[i].place) } }
+    if who.len() == 0u64 { return }
+    o.pick(who[neighbour(places, at, dx, dy)])
+}
+
+pub fn Overview.next(mut o: Overview, back: bool) {
+    let n = o.tiles.len()
+    if n == 0u64 { return }
+    let i = o.picked
+    for _ in 0u64..n { i = if back { (i + n - 1u64) % n } else { (i + 1u64) % n }; if o.tiles[i].shown { break } }
+    o.pick(i)
+}
+
+pub fn Overview.enter(mut o: Overview) needs { Win } {
+    if o.picked < o.tiles.len() && o.tiles[o.picked].shown { o.leave(.Some(o.picked)) }
+}
+
+/// Ask a window to close. It may want to save something first, so it stays until it is gone.
+pub fn Overview.shut(mut o: Overview, i: u64) needs { Win } { if i < o.tiles.len() { let _ = Win.post(o.tiles[i].w.h, 0x10u32, 0u64, 0i64); o.checked = now_ms() - 350.0 } }
+
+pub fn Overview.point(mut o: Overview, x: f32, y: f32, k: Lanes) needs { Win } {
+    if o.stage != .Here { return }
+    if o.drag != .Nothing { o.pull(x, k); return }
+    let spot = o.spot_at(x, y)
+    if spot == o.hover { return }
+    let old = o.hover
+    o.hover = spot
+    for one in [old, spot] {
+        match one {
+            .Window(i) | .Shut(i) => o.touch_tile(i)
+            .Search => o.touch_search()
+            .Nothing => {}
+            _ => o.touch_dock()
+        }
+    }
+    // The window under the pointer comes a little closer.
+    let now = now_ms()
+    for i in 0u64..o.tiles.len() {
+        if !o.tiles[i].shown || o.tiles[i].f.is_moving(now) && o.tiles[i].f.time > 200.0 { continue }
+        let near = spot == .Window(i) || spot == .Shut(i)
+        let p = o.tiles[i].place
+        let to = if near { p.grown(2.5 * o.scale) } else { p }
+        if to.x != o.tiles[i].f.to.x { o.tiles[i].f.send(to, 1.0, now, o.time(110.0)) }
+    }
+}
+
+pub fn Overview.press(mut o: Overview, x: f32, y: f32, k: Lanes) needs { Win } {
+    if o.stage != .Here { return }
+    o.pressed = o.spot_at(x, y)
+    if o.pressed is .Lamp(_) || o.pressed == .Sound {
+        o.drag = o.pressed
+        let _ = Win.capture(o.window)
+        o.pull(x, k)
+    }
+}
+
+pub fn Overview.lift(mut o: Overview, x: f32, y: f32, middle: bool, k: Lanes) needs { Win } {
+    if o.stage != .Here { return }
+    if o.drag != .Nothing { o.drag = .Nothing; let _ = Win.release_capture(); o.touch_dock(); return }
+    let spot = o.spot_at(x, y)
+    if spot != o.pressed { return }
+    match spot {
+        .Window(i) => { if middle { o.shut(i) } else { o.leave(.Some(i)) } }
+        .Shut(i) => o.shut(i)
+        .Nothing => { if !middle { o.leave(.None) } }
+        .Mute => { o.volume.muted = !o.volume.muted; o.muting = true; o.push(k); o.touch_dock() }
+        .Play(i) => {
+            for n in 0u64..o.outputs.len() { o.outputs[n].on = n == i }
+            let _ = k.jobs.try_send(.Play(o.outputs[i].id.clone()))
+            o.touch_dock()
+        }
+        _ => {}
+    }
+}
+
+fn Overview.pull(mut o: Overview, x: f32, k: Lanes) {
+    let (_, pieces) = o.pieces()
+    for p in pieces {
+        if p.spot != o.drag { continue }
+        let t = o.track(p.box)
+        o.level(p.spot, std.f32.clamp((x - t.x) / t.w, 0.0, 1.0), k)
+    }
+}
+
+fn Overview.level(mut o: Overview, which: Spot, v: f32, k: Lanes) {
+    match which {
+        .Lamp(i) => o.lights[i].value = v
+        .Sound => { o.sound.value = v; if v > 0.0 { o.volume.muted = false } }
+        _ => return
+    }
+    o.push(k)
+    o.touch_dock()
+}
+
+pub fn Overview.wheel(mut o: Overview, x: f32, y: f32, turns: f32, k: Lanes) {
+    if o.stage != .Here { return }
+    match o.spot_at(x, y) {
+        .Lamp(i) => o.level(.Lamp(i), std.f32.clamp(o.lights[i].value + turns * 0.05, 0.0, 1.0), k)
+        .Sound | .Mute => o.level(.Sound, std.f32.clamp(o.sound.value + turns * 0.02, 0.0, 1.0), k)
+        _ => o.next(turns > 0.0)
+    }
+}
+
+/// Send what changed to the devices that are not busy with the last order.
+fn Overview.push(mut o: Overview, k: Lanes) {
+    if !o.sound.busy && o.volume.known && (o.sound.value != o.sound.sent || o.muting) {
+        o.sound.busy = true
+        o.sound.sent = o.sound.value
+        o.muting = false
+        let _ = k.jobs.try_send(.Loudness(Volume { level: o.sound.value, muted: o.volume.muted, known: true }))
+    }
+    let any = false
+    for l in o.lights { if l.busy { any = true } }
+    if any { return }
+    for i in 0u64..o.lights.len() {
+        if o.lights[i].value == o.lights[i].sent { continue }
+        o.lights[i].busy = true
+        o.lights[i].sent = o.lights[i].value
+        let l: view Lamp = o.lamps[i]
+        let _ = k.jobs.try_send(.Brightness(Lamp { screen: l.screen, part: l.part, name: l.name.clone(), low: l.low, high: l.high, percent: l.percent }, (o.lights[i].value * 100.0 + 0.5).to_i32()))
+        return
+    }
+}
+
+pub fn Overview.hear(mut o: Overview, move n: News, k: Lanes) needs { Win } {
+    match move n {
+        .Sound(v, outputs) => {
+            o.volume = v
+            if !o.sound.busy && o.drag != .Sound { o.sound = Level { value: v.level, sent: v.level, busy: false } }
+            o.outputs = outputs.clone()
+            o.touch_dock()
+        }
+        .Lamps(lamps) => {
+            if o.drag is .Lamp(_) { return }
+            o.lights = []
+            for l in lamps { let v = l.percent.to_f32() / 100.0; o.lights.push(Level { value: v, sent: v, busy: false }) }
+            o.lamps = lamps.clone()
+            o.touch_dock()
+        }
+        .Lit => { for i in 0u64..o.lights.len() { o.lights[i].busy = false }; o.push(k) }
+        .Heard => { o.sound.busy = false; o.push(k) }
+        .Icon(key, picture) => {
+            o.icons.insert(key.clone(), picture.clone())
+            for i in 0u64..o.tiles.len() { if icon_key(o.tiles[i].w) == key { o.touch_tile(i) } }
+        }
+        .Failed(why) => { o.note = why.clone(); o.note_until = now_ms() + 4000.0; o.touch_search() }
+    }
+}
+
+/// Now and then: the clock, windows that closed and windows that are new.
+pub fn Overview.tick(mut o: Overview, k: Lanes) needs { Win, Mem } {
+    let now = now_ms()
+    if o.stage == .Ready && now - o.asked_at > 900.0 { o.forget(); return }
+    if o.stage != .Here || now - o.checked < 400.0 { return }
+    o.checked = now
+    if o.note.len() > 0u64 && o.note_until == 0.0 { o.note_until = now + 5000.0 }
+    if o.note.len() > 0u64 && now > o.note_until { o.note = ""; o.touch_search() }
+    let t: [u16; 8] = [0u16; 8]
+    Win.local_time(mut t)
+    if t[5] != o.minute { o.touch_search() }
+    let known: Vec<Open> = []
+    let moved = false
+    let i = o.tiles.len()
+    while i > 0u64 {
+        i -= 1u64
+        let h = o.tiles[i].w.h
+        if Win.is_window(h) == 0i32 || (Win.is_visible(h) == 0i32) {
+            if o.tiles[i].f.thumb != 0u64 { let _ = Win.thumb_drop(o.tiles[i].f.thumb) }
+            let _ = try { o.tiles.remove(i)?; true } catch { _ => false }
+            if o.picked > i { o.picked -= 1u64 }
+            moved = true
+        }
+    }
+    for w in move open_windows(known, 48u64) {
+        let there = false
+        for t in o.tiles { if t.w.h == w.h { there = true } }
+        if there { continue }
+        let t = o.tile_for(move w)
+        t.f.from_alpha = 0.0
+        t.f.to_alpha = 0.0
+        o.tiles.push(move t)
+        o.join(o.tiles.len() - 1u64)
+        moved = true
+    }
+    if moved { o.ask_icons(k); o.reflow() }
+}
+
+/// Read the wallpaper and wake the fonts before anybody asks, so the first time is like the rest.
+pub fn Overview.warm(mut o: Overview, screen: Box4) needs { Win, Mem, Gdip } {
+    if o.stage != .Gone || o.soft.len() > 0u64 { return }
+    o.soft = soft_wallpaper(screen.w().to_f32() / std.num.max(screen.h(), 1i32).to_f32())
+    o.ink.open()
+    let _ = o.ink.measure("Aa", strong(13.5), 100.0)
+    let _ = o.ink.measure("Aa", regular(14.0), 100.0)
+    let _ = o.ink.measure("\u{E721}", symbol(15.0), 100.0)
+    o.ink.close()
+}

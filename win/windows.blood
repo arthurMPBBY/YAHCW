@@ -1,0 +1,179 @@
+/// The windows a person would say are open.
+namespace yahcw
+
+pub struct Open {
+    h: u64
+    title: str
+    /// The file name of its program, without folder or `.exe`.
+    program: str
+    path: str
+    /// What the search looks in.
+    about: str
+    /// What is seen of it on the screen, without the invisible border.
+    seen: Box4
+    minimised: bool
+}
+
+const FOUND_MOST: u64 = 4096u64
+
+@c_fn("yahcw_each") fn on_each(h: u64, found: u64) -> i32 needs { Mem } {
+    let n: [u64; 1] = [0u64]
+    let _ = Mem.read64(mut n, found, 8u64)
+    if n[0] >= FOUND_MOST { return 0i32 }
+    let _ = Mem.write64(found + 8u64 + n[0] * 8u64, [h], 8u64)
+    let _ = Mem.write64(found, [n[0] + 1u64], 8u64)
+    1i32
+}
+
+/// Every top window, the ones in front first.
+fn every_window() -> Vec<u64> needs { Win, Mem } {
+    let at = Win.allocate(Win.heap(), 0u32, (FOUND_MOST + 1u64) * 8u64)
+    if at == 0u64 { return [] }
+    let _ = Mem.write64(at, [0u64], 8u64)
+    let _ = Win.each_window(Win.each_proc().raw(), at)
+    let n: [u64; 1] = [0u64]
+    let _ = Mem.read64(mut n, at, 8u64)
+    let out: Vec<u64> = Vec.filled(n[0], 0u64)
+    if n[0] > 0u64 { let _ = Mem.read64(mut out.view_of_mut(), at + 8u64, n[0] * 8u64) }
+    let _ = Win.free(Win.heap(), 0u32, at)
+    out
+}
+
+pub fn class_of(h: u64) -> str needs { Win } {
+    let name: [u16; 128] = [0u16; 128]
+    let _ = Win.class(h, mut name, 128i32)
+    narrow(name)
+}
+
+pub fn title_of(h: u64) -> str needs { Win } {
+    let text: [u16; 512] = [0u16; 512]
+    let _ = Win.title(h, mut text, 512i32)
+    narrow(text).trim()
+}
+
+pub fn process_of(h: u64) -> u32 needs { Win } {
+    let p: [u32; 1] = [0u32]
+    let _ = Win.thread_of(h, mut p)
+    p[0]
+}
+
+pub fn path_of(process: u32) -> str needs { Win } {
+    let p = Win.open_process(0x1000u32, 0i32, process)
+    if p == 0u64 { return "" }
+    let path: [u16; 1024] = [0u16; 1024]
+    let n: [u32; 1] = [1024u32]
+    let ok = Win.process_image(p, 0u32, mut path, mut n)
+    let _ = Win.close_handle(p)
+    if ok == 0i32 { "" } else { narrow(path) }
+}
+
+pub fn program_of(path: str) -> str {
+    let last = ""
+    for part in path.split("\\") { last = part.clone() }
+    if last.lower().ends_with(".exe") { last[0u64..last.len() - 4u64].clone() } else { last.clone() }
+}
+
+/// Where a window is seen. Windows gives it an invisible border to grab it by, left out here.
+pub fn seen_box(h: u64) -> Box4 needs { Win } {
+    let r: [i32; 4] = [0i32; 4]
+    if Win.dwm_get(h, 9u32, mut r, 16u32) != 0i32 { let _ = Win.bounds(h, mut r) }
+    Box4 { l: r[0], t: r[1], r: r[2], b: r[3] }
+}
+
+fn is_listed(h: u64) -> bool needs { Win } {
+    if Win.is_visible(h) == 0i32 { return false }
+    let ex = Win.long(h, -20i32)
+    let app = (ex & 0x40000i64) != 0i64
+    if !app && ((ex & 0x80i64) != 0i64 || (ex & 0x08000000i64) != 0i64 || Win.relative(h, 4u32) != 0u64) { return false }
+    // Windows of other desktops and sleeping apps are there, but cloaked.
+    let cloak: [i32; 1] = [0i32]
+    if Win.dwm_get(h, 14u32, mut cloak, 4u32) == 0i32 && cloak[0] != 0i32 { return false }
+    let class = class_of(h)
+    !(class == "Progman" || class == "WorkerW" || class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" || class == WINDOW_CLASS)
+}
+
+/// The windows that are open, the ones in front first. `known` spares asking twice who owns them.
+pub fn open_windows(known: [Open], most: u64) -> Vec<Open> needs { Win, Mem } {
+    let out: Vec<Open> = []
+    for h in every_window() {
+        if out.len() >= most { break }
+        if !is_listed(h) { continue }
+        let title = title_of(h)
+        if title.len() == 0u64 { continue }
+        let minimised = Win.is_minimised(h) != 0i32
+        let seen = seen_box(h)
+        if !minimised && (seen.w() < 8i32 || seen.h() < 8i32) { continue }
+        let path = ""
+        for k in known { if k.h == h { path = k.path.clone() } }
+        if path.len() == 0u64 { path = path_of(process_of(h)) }
+        let program = program_of(path)
+        out.push(Open { h, about: plain("$title $program"), title, program, path, seen, minimised })
+    }
+    out
+}
+
+// ---- When it is not the time ----
+
+/// The name of the desktop that has the keyboard. While Windows asks for an administrator or the
+/// PC is locked it is another one, and this program cannot open it.
+fn is_desktop_ours() -> bool needs { Win } {
+    let d = Win.input_desktop(0u32, 0i32, 1u32)
+    if d == 0u64 { return false }
+    let name: [u16; 64] = [0u16; 64]
+    let n: [u32; 1] = [0u32]
+    let ok = Win.object_info(d, 2i32, mut name, 128u32, mut n)
+    let _ = Win.close_desktop(d)
+    ok != 0i32 && narrow(name).lower() == "default"
+}
+
+/// Games keep the pointer inside their window. Then the corners are theirs.
+fn is_pointer_free() -> bool needs { Win } {
+    let r: [i32; 4] = [0i32; 4]
+    if Win.cursor_cage(mut r) == 0i32 { return false }
+    let l = Win.metric(76i32)
+    let t = Win.metric(77i32)
+    r[0] <= l && r[1] <= t && r[2] >= l + Win.metric(78i32) && r[3] >= t + Win.metric(79i32)
+}
+
+fn is_button_down() -> bool needs { Win } {
+    for vk in [1i32, 2i32, 4i32, 5i32, 6i32] { if Win.async_key(vk) < 0i16 { return true } }
+    false
+}
+
+/// Why the corners stay quiet now, or empty when they may open.
+pub fn objection(cfg: Config, front: u64) -> str needs { Win } {
+    if is_button_down() { return "a mouse button is down" }
+    if !is_pointer_free() { return "a program holds the pointer" }
+    if !is_desktop_ours() { return "Windows is asking for something" }
+    if cfg.blocked.len() > 0u64 && front != 0u64 {
+        let program = program_of(path_of(process_of(front)))
+        if cfg.blocks(program) { return "$program is in the list of blocked programs" }
+    }
+    ""
+}
+
+/// The screen a point is on: its handle and its area.
+pub fn screen_at(x: i32, y: i32) -> (u64, Box4) needs { Win } {
+    let p = (x.to_u32().to_u64()) | (y.to_u32().to_u64() << 32u32)
+    let m = Win.monitor_at(p, 2u32)
+    let i: [i32; 10] = [40i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32, 0i32]
+    let _ = Win.monitor_info(m, mut i)
+    (m, Box4 { l: i[1], t: i[2], r: i[3], b: i[4] })
+}
+
+pub fn pointer() -> (i32, i32) needs { Win } {
+    let p: [i32; 2] = [0i32, 0i32]
+    let _ = Win.cursor_place(mut p)
+    (p[0], p[1])
+}
+
+/// Everything before the last bar of a path.
+pub fn folder_of(path: str) -> str {
+    let parts = path.split("\\")
+    let _ = try { parts.pop()?; true } catch { _ => false }
+    std.text.join(parts, "\\")
+}
+
+test "windows: folder and program of a path" {
+    assert folder_of("C:\\a b\\x.exe") == "C:\\a b" && program_of("C:\\a b\\Zen.EXE") == "Zen" && program_of("") == ""
+}

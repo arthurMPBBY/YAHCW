@@ -1,0 +1,47 @@
+namespace yahcw
+
+const HELP: str = """
+YAHCW $VERSION — hot corners for Windows
+
+  yahcw               stays in the tray; calling it again opens the overview
+  yahcw --diagnose    shows what the program sees: screens, windows, sound and brightness
+  yahcw --measure     opens once, measures the animation and closes
+  yahcw --version
+
+"""
+
+/// What the program sees, without changing anything.
+fn diagnose() needs { Win, Mem, Ddc, Com, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let (x, y) = pointer()
+    let (m, area) = screen_at(x, y)
+    let file = settings_file()
+    let cfg = config_from(std.sys.Fs.read_text(file) ?? "")
+    let say = "YAHCW $VERSION\nconfiguração: $file\ntela: ${area.w()}x${area.h()} em ${area.l},${area.t}\n"
+    let why = objection(cfg, Win.foreground())
+    say.push(if why.len() == 0u64 { "cantos: livres\n" } else { "cantos: quietos ($why)\n" })
+    for w in open_windows([], 64u64) { say.push("janela: ${w.program} ${w.seen.w()}x${w.seen.h()}${if w.minimised { " minimizada" } else { "" }}\n") }
+    for o in read_outputs() { say.push("som: ${o.name}${if o.on { " (em uso)" } else { "" }}\n") }
+    let v = read_volume()
+    say.push(if v.known { "volume: ${(v.level * 100.0 + 0.5).to_i32()}%${if v.muted { " mudo" } else { "" }}\n" } else { "volume: sem resposta\n" })
+    let lamps = read_lamps(m)
+    if lamps.len() == 0u64 { say.push("brilho: o monitor não responde por DDC/CI\n") }
+    for l in lamps { say.push("brilho: ${l.name} ${l.percent}%\n") }
+    std.sys.Stdio.eprintln(say)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Win, Mem, Ddc, Gdip, std.Unsafe } {
+        provide { Com } {
+            let how = ""
+            for a in std.os.args() { how = a.clone() }
+            // The program has no console, but the one it was called from can be used.
+            if how.starts_with("-") { let _ = Win.console(0xFFFFFFFFu32) }
+            let _ = Win.dpi_aware(-4i64)
+            let _ = Win.com_start(0u64, 0u32)
+            if how == "--diagnose" { diagnose(); return 0u8 }
+            if how == "--version" { std.sys.Stdio.eprintln("YAHCW $VERSION"); return 0u8 }
+            if how == "--help" || how == "-h" || how == "/?" { std.sys.Stdio.eprintln(HELP); return 0u8 }
+            run(how == "--measure")
+        }
+    }
+}
