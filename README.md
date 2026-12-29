@@ -2,6 +2,8 @@
 
 # YAHCW
 
+[![BloodPkg](https://bloodpkg.org/badge/arthurmpbby/yahcw.svg)](https://bloodpkg.org/pkg/arthurmpbby/yahcw/)
+
 **Yet Another Hot Corners for Windows, written entirely in [Blood](https://github.com/anomalyco/blood).**
 
 Throw the pointer into a corner. Every window flies into place, live.
